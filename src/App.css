@@ -1,0 +1,10 @@
+html, body, #root { margin: 0; height: 100%; }
+.bar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: #1e1e22;
+  color: #eee;
+  font: 13px system-ui, sans-serif;
+}
