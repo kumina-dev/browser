@@ -1,5 +1,12 @@
 import "./App.css";
+import { TabBar } from "./components/TabBar";
+import { Toolbar } from "./components/Toolbar";
 
 export default function App() {
-  return <div class="bar">Browser UI</div>;
+  return (
+    <div class="chrome">
+      <TabBar />
+      <Toolbar />
+    </div>
+  );
 }

@@ -1,10 +1,57 @@
-html, body, #root { margin: 0; height: 100%; }
-.bar {
-  height: 40px;
-  display: flex;
-  align-items: center;
-  padding: 0 12px;
-  background: #1e1e22;
-  color: #eee;
-  font: 13px system-ui, sans-serif;
+:root {
+  --bg: #1b1b1f;
+  --bg-tab-active: #2a2a30;
+  --bg-hover: #313138;
+  --bg-input: #232328;
+  --fg: #e8e8ec;
+  --fg-muted: #9a9aa5;
+  --accent: #7c9cff;
+  --close-hover: #c42b1c;
+  --radius: 8px;
+  font: 13px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: var(--fg);
 }
+
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; background: var(--bg); overflow: hidden; user-select: none; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: default; }
+
+.chrome { display: flex; flex-direction: column; height: 100%; }
+
+/* Tab bar (36px) */
+.tabbar { height: 36px; display: flex; align-items: stretch; }
+.tabs { display: flex; align-items: flex-end; gap: 2px; padding: 6px 0 0 8px; min-width: 0; }
+.tab {
+  display: flex; align-items: center; gap: 8px;
+  width: 200px; min-width: 60px; height: 30px; padding: 0 8px 0 12px;
+  border-radius: var(--radius) var(--radius) 0 0;
+  color: var(--fg-muted);
+}
+.tab:hover { background: var(--bg-hover); }
+.tab.active { background: var(--bg-tab-active); color: var(--fg); }
+.tab-title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab-close { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; opacity: 0.6; }
+.tab-close:hover { background: var(--bg-hover); opacity: 1; }
+.tab-new { width: 28px; height: 28px; margin-bottom: 2px; border-radius: 6px; font-size: 18px; color: var(--fg-muted); }
+.tab-new:hover { background: var(--bg-hover); color: var(--fg); }
+.drag-fill { flex: 1; }
+
+/* Window controls */
+.window-controls { display: flex; }
+.wc-btn { width: 46px; height: 36px; display: grid; place-items: center; }
+.wc-btn:hover { background: var(--bg-hover); }
+.wc-close:hover { background: var(--close-hover); color: #fff; }
+
+/* Toolbar (40px) */
+.toolbar {
+  height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 8px;
+  background: var(--bg-tab-active);
+}
+.nav-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 6px; color: var(--fg-muted); }
+.nav-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.address {
+  flex: 1; height: 30px; margin-left: 4px; padding: 0 12px;
+  border: 1px solid transparent; border-radius: 15px; outline: none;
+  background: var(--bg-input); color: var(--fg); font: inherit; user-select: text;
+}
+.address:focus { border-color: var(--accent); }

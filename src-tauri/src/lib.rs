@@ -3,7 +3,7 @@ use tauri::{
     PhysicalPosition, PhysicalSize, WebviewUrl, WindowEvent,
 };
 
-const UI_HEIGHT: f64 = 40.0;
+const UI_HEIGHT: f64 = 76.0;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -14,6 +14,8 @@ pub fn run() {
             let window = WindowBuilder::new(app, "main")
                 .title("Browser")
                 .inner_size(w, h)
+                .min_inner_size(500.0, 300.0)
+                .decorations(false)
                 .build()?;
 
             let ui = window.add_child(
@@ -30,16 +32,6 @@ pub fn run() {
                 LogicalPosition::new(0.0, UI_HEIGHT),
                 LogicalSize::new(w, h - UI_HEIGHT),
             )?;
-
-            tab.with_webview(|wv| {
-                #[cfg(windows)]
-                unsafe {
-                    match wv.controller().CoreWebView2() {
-                        Ok(_) => println!("[spike] native WebView2 OK"),
-                        Err(e) => println!("[spike] native WebView2 FAIL: {e}"),
-                    }
-                }
-            })?;
 
             let win = window.clone();
             window.on_window_event(move |event| {
