@@ -1,3 +1,7 @@
+mod blocker;
+#[cfg(windows)]
+mod native;
+
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -160,7 +164,11 @@ fn create_tab(app: &AppHandle, url: Url) -> Result<String, String> {
     };
 
     #[cfg(windows)]
-    install_shortcuts(&webview, app.clone());
+    {
+        native::install_shortcuts(&webview, app.clone());
+        native::install_source_tracking(&webview, app.clone());
+        native::install_adblock(&webview);
+    }
 
     activate(app, &id);
     Ok(id)
@@ -288,57 +296,6 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
     }
 }
 
-#[cfg(windows)]
-fn install_shortcuts(webview: &Webview, app: AppHandle) {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetKeyState(vk: i32) -> i16;
-    }
-    const VK_TAB: u32 = 0x09;
-    const VK_SHIFT: i32 = 0x10;
-    const VK_CONTROL: i32 = 0x11;
-
-    let _ = webview.with_webview(move |wv| unsafe {
-        use webview2_com::AcceleratorKeyPressedEventHandler;
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-        };
-
-        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-
-            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
-            args.KeyEventKind(&mut kind)?;
-            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || GetKeyState(VK_CONTROL) >= 0 {
-                return Ok(());
-            }
-
-            let mut key = 0u32;
-            args.VirtualKey(&mut key)?;
-            let shift = GetKeyState(VK_SHIFT) < 0;
-
-            let shortcut = match key {
-                0x54 => Shortcut::NewTab,
-                0x57 => Shortcut::CloseTab,
-                0x4C => Shortcut::FocusAddress,
-                VK_TAB if shift => Shortcut::PrevTab,
-                VK_TAB => Shortcut::NextTab,
-                _ => return Ok(()),
-            };
-
-            args.SetHandled(true)?;
-            let app = app.clone();
-            std::thread::spawn(move || handle_shortcut(&app, shortcut));
-            Ok(())
-        }));
-
-        let mut token = Default::default();
-        let _ = wv.controller().add_AcceleratorKeyPressed(&handler, &mut token);
-    });
-}
-
 // ---------- Navigation ----------
 
 fn resolve_input(input: &str) -> Option<Url> {
@@ -440,6 +397,17 @@ pub fn run() {
             let handle = app.handle().clone();
             let (w, h) = (1280.0, 800.0);
 
+            // Filter lists load in the background; the engine itself lives on the main thread.
+            let filters_dir = app.path().app_data_dir()?.join("filters");
+            let loader = handle.clone();
+            std::thread::spawn(move || {
+                let (set, loaded) = blocker::load_filters(filters_dir);
+                let _ = loader.run_on_main_thread(move || {
+                    blocker::install(set);
+                    println!("[adblock] {loaded} filter lists loaded");
+                });
+            });
+
             let window = WindowBuilder::new(app, "main")
                 .title("Browser")
                 .inner_size(w, h)
@@ -454,7 +422,7 @@ pub fn run() {
             )?;
 
             #[cfg(windows)]
-            install_shortcuts(&ui, handle.clone());
+            native::install_shortcuts(&ui, handle.clone());
 
             create_tab(&handle, Url::parse(HOME_URL)?)?;
 
