@@ -25,7 +25,7 @@ export function Toolbar({ url, loading, focusTick }: Props) {
     setEditing(false);
     inputRef.current?.blur();
   };
-  
+
   return (
     <div class="toolbar">
       <button class="nav-btn" onClick={() => call("go_back")} aria-label="Back">
@@ -73,6 +73,13 @@ export function Toolbar({ url, loading, focusTick }: Props) {
           }}
         />
       </form>
+      <button class="nav-btn" onClick={() => call("open_settings")} aria-label="Settings">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+          <path d="M1.5 4h11M1.5 10h11" stroke="currentColor" stroke-width="1.5" />
+          <circle cx="5" cy="4" r="1.8" stroke="currentColor" stroke-width="1.5" style={{ fill: "var(--bg-tab-active)" }} />
+          <circle cx="9" cy="10" r="1.8" stroke="currentColor" stroke-width="1.5" style={{ fill: "var(--bg-tab-active)" }} />
+        </svg>
+      </button>
     </div>
   );
 }

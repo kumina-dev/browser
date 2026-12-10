@@ -1,0 +1,23 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--fg); }
+
+.settings { max-width: 640px; margin: 0 auto; padding: 48px 24px; }
+h1 { font-size: 24px; font-weight: 600; margin: 0 0 32px; }
+section { padding: 20px 0; border-top: 1px solid var(--bg-hover); }
+h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+.hint { margin: 0; color: var(--fg-muted); font-size: 13px; }
+
+.options { display: flex; gap: 8px; margin-top: 12px; }
+.option {
+  font: inherit; color: var(--fg); background: var(--bg-input);
+  border: 1px solid transparent; border-radius: 8px; padding: 8px 16px; cursor: pointer;
+}
+.option:hover { background: var(--bg-hover); }
+.option.selected { border-color: var(--accent); }
+
+.swatches { display: flex; gap: 12px; margin-top: 12px; }
+.swatch {
+  width: 28px; height: 28px; border-radius: 50%; border: 0; cursor: pointer;
+  outline: 2px solid transparent; outline-offset: 3px;
+}
+.swatch.selected { outline-color: var(--fg); }

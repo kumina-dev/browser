@@ -1,14 +1,31 @@
 import { useEffect, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import "./theme.css";
 import "./App.css";
+import { useSettings } from "./theme";
 import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
 
 export type TabState = { id: string; url: string; title: string; loading: boolean };
 type Snapshot = { tabs: TabState[]; activeId: string | null };
 
+function displayUrl(url: string) {
+  try {
+    const u = new URL(url);
+    const internal =
+      u.protocol === "tauri:" ||
+      u.hostname === "tauri.localhost" ||
+      (u.hostname === "localhost" && u.port === "1420");
+    if (internal) return "browser://" + u.pathname.replace(/^\//, "").replace(/\.html$/, "");
+  } catch {
+    // not a URL, show as is
+  }
+  return url;
+}
+
 export default function App() {
+  useSettings();
   const [snap, setSnap] = useState<Snapshot>({ tabs: [], activeId: null });
   const [focusTick, setFocusTick] = useState(0);
 
@@ -23,11 +40,15 @@ export default function App() {
   }, []);
 
   const active = snap.tabs.find((t) => t.id === snap.activeId);
-  
+
   return (
     <div class="chrome">
       <TabBar tabs={snap.tabs} activeId={snap.activeId} />
-      <Toolbar url={active?.url ?? ""} loading={active?.loading ?? false} focusTick={focusTick} />
+      <Toolbar
+        url={displayUrl(active?.url ?? "")}
+        loading={active?.loading ?? false}
+        focusTick={focusTick}
+      />
     </div>
   );
 }

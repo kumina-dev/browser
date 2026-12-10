@@ -1,10 +1,12 @@
 mod blocker;
 #[cfg(windows)]
 mod native;
+mod settings;
 
 use std::sync::Mutex;
 
 use serde::Serialize;
+use settings::{engine_urls, Settings, SettingsStore};
 use tauri::{
     webview::{PageLoadEvent, WebviewBuilder},
     window::WindowBuilder,
@@ -13,8 +15,6 @@ use tauri::{
 };
 
 const UI_HEIGHT: f64 = 76.0;
-const HOME_URL: &str = "https://www.google.com";
-const SEARCH_URL: &str = "https://www.google.com/search";
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
 
 // ---------- State ----------
@@ -86,6 +86,11 @@ fn active_tab(app: &AppHandle) -> Result<Webview, String> {
         .ok_or_else(|| "active tab not found".to_string())
 }
 
+fn search_engine(app: &AppHandle) -> (&'static str, &'static str) {
+    let id = app.state::<SettingsStore>().get().search_engine;
+    engine_urls(&id)
+}
+
 // ---------- Layout ----------
 
 fn content_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
@@ -124,8 +129,14 @@ fn layout(app: &AppHandle) {
 
 // ---------- Tabs ----------
 
-fn create_tab(app: &AppHandle, url: Url) -> Result<String, String> {
+fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
     let window = app.get_window("main").ok_or("main window not found")?;
+
+    let initial_url = match &target {
+        WebviewUrl::External(u) => u.to_string(),
+        WebviewUrl::App(p) => format!("browser://{}", p.with_extension("").display()),
+        _ => String::new(),
+    };
 
     let id = {
         let state = app.state::<TabsState>();
@@ -134,14 +145,14 @@ fn create_tab(app: &AppHandle, url: Url) -> Result<String, String> {
         let id = format!("tab-{}", tabs.next_id);
         tabs.list.push(TabInfo {
             id: id.clone(),
-            url: url.to_string(),
+            url: initial_url,
             title: String::new(),
             loading: true,
         });
         id
     };
 
-    let builder = WebviewBuilder::new(&id, WebviewUrl::External(url))
+    let builder = WebviewBuilder::new(&id, target)
         .initialization_script(COSMETIC_JS)
         .on_page_load(|webview, payload| {
             let url = payload.url().to_string();
@@ -267,9 +278,43 @@ fn focus_address(app: &AppHandle) {
 }
 
 fn open_new_tab(app: &AppHandle) -> Result<(), String> {
-    let url = Url::parse(HOME_URL).map_err(|e| e.to_string())?;
-    create_tab(app, url)?;
+    let (home, _) = search_engine(app);
+    let url = Url::parse(home).map_err(|e| e.to_string())?;
+    create_tab(app, WebviewUrl::External(url))?;
     focus_address(app);
+    Ok(())
+}
+
+fn is_settings_url(url: &str) -> bool {
+    if url == "browser://settings" {
+        return true;
+    }
+    let Ok(u) = Url::parse(url) else {
+        return false;
+    };
+    let internal = u.scheme() == "tauri"
+        || u.host_str() == Some("tauri.localhost")
+        || (u.host_str() == Some("localhost") && u.port() == Some(1420));
+    internal && u.path() == "/settings.html"
+}
+
+fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
+    let existing = {
+        let state = app.state::<TabsState>();
+        let tabs = state.lock().unwrap();
+        let existing = tabs
+            .list
+            .iter()
+            .find(|t| is_settings_url(&t.url))
+            .map(|t| t.id.clone());
+        existing
+    };
+    match existing {
+        Some(id) => activate(app, &id),
+        None => {
+            create_tab(app, WebviewUrl::App("settings.html".into()))?;
+        }
+    }
     Ok(())
 }
 
@@ -301,7 +346,7 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
 
 // ---------- Navigation ----------
 
-fn resolve_input(input: &str) -> Option<Url> {
+fn resolve_input(input: &str, search_url: &str) -> Option<Url> {
     let input = input.trim();
     if input.is_empty() {
         return None;
@@ -322,7 +367,7 @@ fn resolve_input(input: &str) -> Option<Url> {
         }
     }
 
-    Url::parse_with_params(SEARCH_URL, &[("q", input)]).ok()
+    Url::parse_with_params(search_url, &[("q", input)]).ok()
 }
 
 fn run_js(app: &AppHandle, js: &str) -> Result<(), String> {
@@ -354,8 +399,12 @@ async fn activate_tab(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn navigate(app: AppHandle, input: String) -> Result<(), String> {
-    let url = resolve_input(&input).ok_or("empty input")?;
+async fn navigate(app: AppHandle, input: String) -> Result<(), String> {
+    if input.trim().eq_ignore_ascii_case("browser://settings") {
+        return open_settings_tab(&app);
+    }
+    let (_, search_url) = search_engine(&app);
+    let url = resolve_input(&input, search_url).ok_or("empty input")?;
     active_tab(&app)?.navigate(url).map_err(|e| e.to_string())
 }
 
@@ -379,6 +428,23 @@ fn stop(app: AppHandle) -> Result<(), String> {
     run_js(&app, "window.stop()")
 }
 
+#[tauri::command]
+fn get_settings(app: AppHandle) -> Settings {
+    app.state::<SettingsStore>().get()
+}
+
+#[tauri::command]
+fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    let saved = app.state::<SettingsStore>().set(settings)?;
+    let _ = app.emit("settings-changed", saved);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_settings(app: AppHandle) -> Result<(), String> {
+    open_settings_tab(&app)
+}
+
 // ---------- App ----------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -394,14 +460,20 @@ pub fn run() {
             go_back,
             go_forward,
             reload,
-            stop
+            stop,
+            get_settings,
+            set_settings,
+            open_settings
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let (w, h) = (1280.0, 800.0);
 
+            let data_dir = app.path().app_data_dir()?;
+            app.manage(SettingsStore::load(data_dir.join("settings.json")));
+
             // Filter lists load in the background; the engine itself lives on the main thread.
-            let filters_dir = app.path().app_data_dir()?.join("filters");
+            let filters_dir = data_dir.join("filters");
             let loader = handle.clone();
             std::thread::spawn(move || {
                 let (set, loaded) = blocker::load_filters(filters_dir);
@@ -427,7 +499,8 @@ pub fn run() {
             #[cfg(windows)]
             native::install_shortcuts(&ui, handle.clone());
 
-            create_tab(&handle, Url::parse(HOME_URL)?)?;
+            let (home, _) = search_engine(&handle);
+            create_tab(&handle, WebviewUrl::External(Url::parse(home)?))?;
 
             window.on_window_event(move |event| {
                 if let WindowEvent::Resized(_) = event {
