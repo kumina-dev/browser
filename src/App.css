@@ -66,3 +66,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
   animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.tabs { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.tab { width: auto; flex: 0 1 200px; }
+.drag-fill { min-width: 48px; }

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
 
-type Props = { url: string; loading: boolean };
+type Props = { url: string; loading: boolean; focusTick: number };
 
 const call = (cmd: string, args?: Record<string, unknown>) =>
   invoke(cmd, args).catch(console.error);
 
-export function Toolbar({ url, loading }: Props) {
+export function Toolbar({ url, loading, focusTick }: Props) {
   const [text, setText] = useState(url);
   const [editing, setEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -14,6 +14,10 @@ export function Toolbar({ url, loading }: Props) {
   useEffect(() => {
     if (!editing) setText(url);
   }, [url, editing]);
+
+  useEffect(() => {
+    if (focusTick > 0) inputRef.current?.focus();
+  }, [focusTick]);
 
   const submit = (e: Event) => {
     e.preventDefault();

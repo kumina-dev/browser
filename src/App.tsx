@@ -6,24 +6,28 @@ import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
 
 export type TabState = { id: string; url: string; title: string; loading: boolean };
-type TabUpdate = { id: string; url?: string; title?: string; loading?: boolean };
+type Snapshot = { tabs: TabState[]; activeId: string | null };
 
 export default function App() {
-  const [tab, setTab] = useState<TabState>({ id: "tab-1", url: "", title: "", loading: true });
+  const [snap, setSnap] = useState<Snapshot>({ tabs: [], activeId: null });
+  const [focusTick, setFocusTick] = useState(0);
 
   useEffect(() => {
-    const apply = (update: TabUpdate) => setTab((t) => ({ ...t, ...update }));
-    invoke<TabUpdate>("active_tab_info").then(apply).catch(console.error);
-    const unlisten = listen<TabUpdate>("tab-updated", (e) => apply(e.payload));
+    invoke<Snapshot>("get_tabs").then(setSnap).catch(console.error);
+    const unTabs = listen<Snapshot>("tabs-changed", (e) => setSnap(e.payload));
+    const unFocus = listen("focus-address", () => setFocusTick((n) => n + 1));
     return () => {
-      unlisten.then((fn) => fn());
+      unTabs.then((fn) => fn());
+      unFocus.then((fn) => fn());
     };
   }, []);
+
+  const active = snap.tabs.find((t) => t.id === snap.activeId);
   
   return (
     <div class="chrome">
-      <TabBar tabs={[tab]} activeId={tab.id} />
-      <Toolbar url={tab.url} loading={tab.loading} />
+      <TabBar tabs={snap.tabs} activeId={snap.activeId} />
+      <Toolbar url={active?.url ?? ""} loading={active?.loading ?? false} focusTick={focusTick} />
     </div>
   );
 }
