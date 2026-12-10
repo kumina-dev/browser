@@ -2,7 +2,7 @@ use tauri::{AppHandle, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, PWSTR};
 use windows::Win32::System::Com::IStream;
@@ -148,5 +148,60 @@ pub fn install_adblock(webview: &Webview) {
 
         let mut token = Default::default();
         let _ = core.add_WebResourceRequested(&handler, &mut token);
+    });
+}
+
+#[derive(serde::Deserialize)]
+struct CosmeticRequest {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    first: bool,
+    #[serde(default)]
+    classes: Vec<String>,
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+pub fn install_cosmetic(webview: &Webview) {
+    let tab = webview.clone();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+
+            let mut raw = PWSTR::null();
+            if args.TryGetWebMessageAsString(&mut raw).is_err() {
+                return Ok(());
+            }
+            let Ok(msg) = serde_json::from_str::<CosmeticRequest>(&take_pwstr(raw)) else {
+                return Ok(());
+            };
+            if msg.kind != "browser-cosmetic" {
+                return Ok(());
+            }
+
+            let mut src = PWSTR::null();
+            args.Source(&mut src)?;
+            let url = take_pwstr(src);
+
+            let selectors = blocker::cosmetic_selectors(&url, &msg.classes, &msg.ids, msg.first);
+            if !selectors.is_empty() {
+                if let Ok(json) = serde_json::to_string(&selectors) {
+                    let _ = tab.eval(format!(
+                        "window.__browserCosmeticHide && window.__browserCosmeticHide({json})"
+                    ));
+                }
+            }
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_WebMessageReceived(&handler, &mut token);
     });
 }

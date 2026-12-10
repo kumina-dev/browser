@@ -15,6 +15,7 @@ use tauri::{
 const UI_HEIGHT: f64 = 76.0;
 const HOME_URL: &str = "https://www.google.com";
 const SEARCH_URL: &str = "https://www.google.com/search";
+const COSMETIC_JS: &str = include_str!("cosmetic.js");
 
 // ---------- State ----------
 
@@ -141,6 +142,7 @@ fn create_tab(app: &AppHandle, url: Url) -> Result<String, String> {
     };
 
     let builder = WebviewBuilder::new(&id, WebviewUrl::External(url))
+        .initialization_script(COSMETIC_JS)
         .on_page_load(|webview, payload| {
             let url = payload.url().to_string();
             let loading = matches!(payload.event(), PageLoadEvent::Started);
@@ -168,6 +170,7 @@ fn create_tab(app: &AppHandle, url: Url) -> Result<String, String> {
         native::install_shortcuts(&webview, app.clone());
         native::install_source_tracking(&webview, app.clone());
         native::install_adblock(&webview);
+        native::install_cosmetic(&webview);
     }
 
     activate(app, &id);

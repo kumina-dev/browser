@@ -66,3 +66,23 @@ pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
         result.should_block()
     })
 }
+
+pub fn cosmetic_selectors(url: &str, classes: &[String], ids: &[String], first: bool) -> Vec<String> {
+    ENGINE.with(|e| {
+        let engine = e.borrow();
+        let Some(engine) = engine.as_ref() else {
+            return Vec::new();
+        };
+
+        let resources = engine.url_cosmetic_resources(url);
+        let mut selectors: Vec<String> = Vec::new();
+
+        if first {
+            selectors.extend(resources.hide_selectors.iter().cloned());
+        }
+        if !resources.generichide && (!classes.is_empty() || !ids.is_empty()) {
+            selectors.extend(engine.hidden_class_id_selectors(classes, ids, &resources.exceptions));
+        }
+        selectors
+    })
+}
