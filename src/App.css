@@ -55,3 +55,14 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
   background: var(--bg-input); color: var(--fg); font: inherit; user-select: text;
 }
 .address:focus { border-color: var(--accent); }
+
+.address-form { flex: 1; display: flex; margin-left: 4px; }
+.address { margin-left: 0; width: 100%; }
+
+.tab-loading {
+  width: 10px; height: 10px; flex-shrink: 0;
+  border: 1.5px solid var(--fg-muted); border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
