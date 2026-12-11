@@ -33,7 +33,7 @@ jobs:
           repo: browser-releases
           tagName: ${{ github.ref_name }}
           # The tag is created in browser-releases, which doesn't have this repo's commits.
-          commitish: main
+          releaseCommitish: main
           releaseName: Browser ${{ github.ref_name }}
           releaseBody: See https://github.com/kumina-dev/browser for changes.
           releaseDraft: false
