@@ -28,14 +28,18 @@ export default function App() {
   useSettings();
   const [snap, setSnap] = useState<Snapshot>({ tabs: [], activeId: null });
   const [focusTick, setFocusTick] = useState(0);
+  const [update, setUpdate] = useState<string | null>(null);
 
   useEffect(() => {
     invoke<Snapshot>("get_tabs").then(setSnap).catch(console.error);
     const unTabs = listen<Snapshot>("tabs-changed", (e) => setSnap(e.payload));
     const unFocus = listen("focus-address", () => setFocusTick((n) => n + 1));
+    invoke<string | null>("get_update").then(setUpdate).catch(console.error);
+    const unUpdate = listen<string>("update-available", (e) => setUpdate(e.payload));
     return () => {
       unTabs.then((fn) => fn());
       unFocus.then((fn) => fn());
+      unUpdate.then((fn) => fn());
     };
   }, []);
 
@@ -48,6 +52,7 @@ export default function App() {
         url={displayUrl(active?.url ?? "")}
         loading={active?.loading ?? false}
         focusTick={focusTick}
+        update={update}
       />
     </div>
   );

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
 
-type Props = { url: string; loading: boolean; focusTick: number };
+type Props = { url: string; loading: boolean; focusTick: number; update: string | null };
 
 const call = (cmd: string, args?: Record<string, unknown>) =>
   invoke(cmd, args).catch(console.error);
 
-export function Toolbar({ url, loading, focusTick }: Props) {
+export function Toolbar({ url, loading, focusTick, update }: Props) {
+  const [installing, setInstalling] = useState(false);
   const [text, setText] = useState(url);
   const [editing, setEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -73,6 +74,23 @@ export function Toolbar({ url, loading, focusTick }: Props) {
           }}
         />
       </form>
+      {update && (
+        <button
+          class="nav-btn update-btn"
+          disabled={installing}
+          title={installing ? `Updating to ${update}…` : `Update to ${update} and restart`}
+          aria-label={`Update to ${update}`}
+          onClick={() => {
+            setInstalling(true);
+            invoke("install_update").catch((e) => {
+              console.error(e);
+              setInstalling(false);
+            });
+          }}
+        >
+          <span class={installing ? "update-dot installing" : "update-dot"} />
+        </button>
+      )}
       <button class="nav-btn" onClick={() => call("open_settings")} aria-label="Settings">
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
           <path d="M1.5 4h11M1.5 10h11" stroke="currentColor" stroke-width="1.5" />

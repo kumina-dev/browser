@@ -13,6 +13,7 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
     Url, Webview, WebviewUrl, Window, WindowEvent,
 };
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const UI_HEIGHT: f64 = 76.0;
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
@@ -445,12 +446,56 @@ async fn open_settings(app: AppHandle) -> Result<(), String> {
     open_settings_tab(&app)
 }
 
+// ---------- Updates ----------
+
+type PendingUpdate = Mutex<Option<Update>>;
+
+async fn check_for_update(app: AppHandle) {
+    let update = match app.updater() {
+        Ok(updater) => updater.check().await,
+        Err(e) => Err(e),
+    };
+    match update {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            *app.state::<PendingUpdate>().lock().unwrap() = Some(update);
+            let _ = app.emit_to("ui", "update-available", version);
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("[updater] check failed: {e}"),
+    }
+}
+
+#[tauri::command]
+fn get_update(app: AppHandle) -> Option<String> {
+    let pending = app.state::<PendingUpdate>();
+    let version = pending.lock().unwrap().as_ref().map(|u| u.version.clone());
+    version
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    let update = app
+        .state::<PendingUpdate>()
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("no update available")?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    app.restart();
+}
+
 // ---------- App ----------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(TabsState::default())
+        .manage(PendingUpdate::default())
         .invoke_handler(tauri::generate_handler![
             get_tabs,
             new_tab,
@@ -463,7 +508,9 @@ pub fn run() {
             stop,
             get_settings,
             set_settings,
-            open_settings
+            open_settings,
+            get_update,
+            install_update
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -501,6 +548,8 @@ pub fn run() {
 
             let (home, _) = search_engine(&handle);
             create_tab(&handle, WebviewUrl::External(Url::parse(home)?))?;
+
+            tauri::async_runtime::spawn(check_for_update(handle.clone()));
 
             window.on_window_event(move |event| {
                 if let WindowEvent::Resized(_) = event {

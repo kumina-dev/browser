@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "browser",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "dev.kumina.browser",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -24,6 +24,18 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4RUEyMDUzRDdFNDZFQkQKUldTOWJ1VFhVeURxU0xUU2s4MS92Z3piWHdqMVhBZnp4d09IcTNZUU5oNzFiUzJjOTNRdWZHR0cK",
+      "endpoints": [
+        "https://github.com/kumina-dev/browser-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
