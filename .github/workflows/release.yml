@@ -1,14 +1,26 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.1 (must match package.json)"
+        required: true
 
 jobs:
   release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check version
+        shell: bash
+        run: |
+          expected=$(node -p "require('./package.json').version")
+          if [ "${{ inputs.version }}" != "$expected" ]; then
+            echo "::error::Input ${{ inputs.version }} doesn't match package.json ($expected). Run scripts/bump-version.mjs first."
+            exit 1
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -31,11 +43,11 @@ jobs:
         with:
           owner: kumina-dev
           repo: browser-releases
-          tagName: ${{ github.ref_name }}
-          # The tag is created in browser-releases, which doesn't have this repo's commits.
-          commitish: main
-          releaseName: Browser ${{ github.ref_name }}
+          tagName: v${{ inputs.version }}
+          releaseName: Browser v${{ inputs.version }}
           releaseBody: See https://github.com/kumina-dev/browser for changes.
+          # The tag is created in browser-releases, which doesn't have this repo's commits.
+          releaseCommitish: main
           releaseDraft: false
           includeUpdaterJson: true
           args: --bundles nsis
