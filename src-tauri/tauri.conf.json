@@ -29,7 +29,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERENjQyMDM4Q0Q0QjdGQUIKUldTcmYwdk5PQ0JrM1NDYXcxWlVTeHpOekFMUFR2UkJ5dW1WNzJWc0loT2ZRb1VVV0lWOVFWVk0K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4RUEyMDUzRDdFNDZFQkQKUldTOWJ1VFhVeURxU0xUU2s4MS92Z3piWHdqMVhBZnp4d09IcTNZUU5oNzFiUzJjOTNRdWZHR0cK",
       "endpoints": [
         "https://github.com/kumina-dev/browser-releases/releases/latest/download/latest.json"
       ],
