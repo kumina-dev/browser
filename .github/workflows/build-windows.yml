@@ -28,7 +28,9 @@ jobs:
 
       - run: npm ci
 
-      - run: npx tauri build --bundles nsis
+      # Test builds skip updater signing, so they don't need the release key.
+      - run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        shell: bash
 
       - uses: actions/upload-artifact@v4
         with:
