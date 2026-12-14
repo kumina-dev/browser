@@ -1,10 +1,13 @@
 use std::{cell::RefCell, fs, path::Path, path::PathBuf, time::Duration};
 
-use adblock::{lists::ParseOptions, request::Request, Engine, FilterSet};
+use adblock::{Engine, FilterSet, lists::ParseOptions, request::Request};
 
 const LISTS: &[(&str, &str)] = &[
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
-    ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
+    (
+        "easyprivacy.txt",
+        "https://easylist.to/easylist/easyprivacy.txt",
+    ),
 ];
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
@@ -67,7 +70,12 @@ pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
     })
 }
 
-pub fn cosmetic_selectors(url: &str, classes: &[String], ids: &[String], first: bool) -> Vec<String> {
+pub fn cosmetic_selectors(
+    url: &str,
+    classes: &[String],
+    ids: &[String],
+    first: bool,
+) -> Vec<String> {
     ENGINE.with(|e| {
         let engine = e.borrow();
         let Some(engine) = engine.as_ref() else {

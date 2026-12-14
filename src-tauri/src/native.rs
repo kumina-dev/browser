@@ -1,13 +1,13 @@
 use tauri::{AppHandle, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    take_pwstr, AcceleratorKeyPressedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::core::{w, Interface, PWSTR};
 use windows::Win32::System::Com::IStream;
+use windows::core::{Interface, PWSTR, w};
 
-use crate::{blocker, handle_shortcut, update_tab, Shortcut};
+use crate::{Shortcut, blocker, handle_shortcut, update_tab};
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -51,7 +51,9 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
         }));
 
         let mut token = Default::default();
-        let _ = wv.controller().add_AcceleratorKeyPressed(&handler, &mut token);
+        let _ = wv
+            .controller()
+            .add_AcceleratorKeyPressed(&handler, &mut token);
     });
 }
 
@@ -115,7 +117,8 @@ pub fn install_adblock(webview: &Webview) {
                 );
             }
             Err(_) => {
-                let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+                let _ = core
+                    .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
             }
         }
 

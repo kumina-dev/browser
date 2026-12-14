@@ -6,14 +6,15 @@ mod settings;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use settings::{engine_urls, Settings, SettingsStore};
+use settings::{Settings, SettingsStore, engine_urls};
 use tauri::{
-    webview::{PageLoadEvent, WebviewBuilder},
-    window::{Color, WindowBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
     Theme, Url, Webview, WebviewUrl, Window, WindowEvent,
+    webview::{PageLoadEvent, WebviewBuilder},
+    window::{Color, WindowBuilder},
 };
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt, DEFAULT_FILENAME};
 
 const UI_HEIGHT: f64 = 76.0;
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
@@ -247,6 +248,7 @@ fn close_tab_inner(app: &AppHandle, id: &str) {
         let _ = wv.close();
     }
     if empty {
+        let _ = app.save_window_state(StateFlags::all());
         app.exit(0);
         return;
     }
@@ -269,7 +271,9 @@ fn cycle_tab(app: &AppHandle, delta: i32) {
             .as_ref()
             .and_then(|a| tabs.list.iter().position(|t| &t.id == a))
             .unwrap_or(0) as i32;
-        let target = tabs.list[(current + delta).rem_euclid(len) as usize].id.clone();
+        let target = tabs.list[(current + delta).rem_euclid(len) as usize]
+            .id
+            .clone();
         target
     };
     activate(app, &target);
@@ -544,6 +548,11 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .skip_initial_state("main")
+                .build(),
+        )
         .manage(TabsState::default())
         .manage(PendingUpdate::default())
         .invoke_handler(tauri::generate_handler![
@@ -586,6 +595,7 @@ pub fn run() {
                 .inner_size(w, h)
                 .min_inner_size(500.0, 300.0)
                 .decorations(false)
+                .visible(false)
                 .build()?;
 
             let ui = window.add_child(
@@ -601,11 +611,25 @@ pub fn run() {
 
             tauri::async_runtime::spawn(check_for_update(handle.clone()));
 
+            let layout_handle = handle.clone();
             window.on_window_event(move |event| {
                 if let WindowEvent::Resized(_) = event {
-                    layout(&handle);
+                    layout(&layout_handle);
                 }
             });
+
+            let has_saved_state = app
+                .path()
+                .app_config_dir()
+                .map(|dir| dir.join(DEFAULT_FILENAME).exists())
+                .unwrap_or(false);
+            if has_saved_state {
+                let _ = window.restore_state(StateFlags::all().difference(StateFlags::VISIBLE));
+            } else {
+                let _ = window.maximize();
+            }
+            let _ = window.show();
+            layout(&handle);
 
             Ok(())
         })
