@@ -8,6 +8,7 @@ pub struct Settings {
     pub search_engine: String,
     pub theme: String,
     pub accent: String,
+    pub adblock: bool,
 }
 
 impl Default for Settings {
@@ -16,6 +17,7 @@ impl Default for Settings {
             search_engine: "google".into(),
             theme: "dark".into(),
             accent: "#7c9cff".into(),
+            adblock: true,
         }
     }
 }

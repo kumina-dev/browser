@@ -93,6 +93,13 @@ fn search_engine(app: &AppHandle) -> (&'static str, &'static str) {
     engine_urls(&id)
 }
 
+fn filters_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|d| d.join("filters"))
+        .map_err(|e| e.to_string())
+}
+
 // ---------- Layout ----------
 
 fn content_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
@@ -491,6 +498,7 @@ fn get_settings(app: AppHandle) -> Settings {
 #[tauri::command]
 fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let saved = app.state::<SettingsStore>().set(settings)?;
+    blocker::set_enabled(saved.adblock);
     let _ = app.emit("settings-changed", saved);
     Ok(())
 }
@@ -500,24 +508,59 @@ async fn open_settings(app: AppHandle) -> Result<(), String> {
     open_settings_tab(&app)
 }
 
+#[tauri::command]
+fn get_filter_status(app: AppHandle) -> Result<blocker::FilterStatus, String> {
+    Ok(blocker::filter_status(&filters_dir(&app)?))
+}
+
+#[tauri::command]
+async fn update_filters(app: AppHandle) -> Result<blocker::FilterStatus, String> {
+    let dir = filters_dir(&app)?;
+    let worker_dir = dir.clone();
+    let loaded = tauri::async_runtime::spawn_blocking(move || blocker::load_filters(worker_dir, true))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let failed = loaded.failed;
+    if loaded.lists > 0 {
+        let set = loaded.set;
+        app.run_on_main_thread(move || blocker::install(set))
+            .map_err(|e| e.to_string())?;
+    }
+    if failed > 0 {
+        return Err(format!("{failed} filter list(s) failed to download"));
+    }
+    Ok(blocker::filter_status(&dir))
+}
+
 // ---------- Updates ----------
 
 type PendingUpdate = Mutex<Option<Update>>;
 
+async fn fetch_update(app: &AppHandle) -> Result<Option<String>, String> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(update.map(|update| {
+        let version = update.version.clone();
+        *app.state::<PendingUpdate>().lock().unwrap() = Some(update);
+        let _ = app.emit_to("ui", "update-available", version.clone());
+        version
+    }))
+}
+
 async fn check_for_update(app: AppHandle) {
-    let update = match app.updater() {
-        Ok(updater) => updater.check().await,
-        Err(e) => Err(e),
-    };
-    match update {
-        Ok(Some(update)) => {
-            let version = update.version.clone();
-            *app.state::<PendingUpdate>().lock().unwrap() = Some(update);
-            let _ = app.emit_to("ui", "update-available", version);
-        }
-        Ok(None) => {}
-        Err(e) => eprintln!("[updater] check failed: {e}"),
+    if let Err(e) = fetch_update(&app).await {
+        eprintln!("[updater] check failed: {e}");
     }
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    fetch_update(&app).await
 }
 
 #[tauri::command]
@@ -569,6 +612,9 @@ pub fn run() {
             get_settings,
             set_settings,
             open_settings,
+            get_filter_status,
+            update_filters,
+            check_update,
             get_update,
             install_update
         ])
@@ -578,15 +624,17 @@ pub fn run() {
 
             let data_dir = app.path().app_data_dir()?;
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
+            blocker::set_enabled(app.state::<SettingsStore>().get().adblock);
 
             // Filter lists load in the background; the engine itself lives on the main thread.
             let filters_dir = data_dir.join("filters");
             let loader = handle.clone();
             std::thread::spawn(move || {
-                let (set, loaded) = blocker::load_filters(filters_dir);
+                let loaded = blocker::load_filters(filters_dir, false);
+                let lists = loaded.lists;
                 let _ = loader.run_on_main_thread(move || {
-                    blocker::install(set);
-                    println!("[adblock] {loaded} filter lists loaded");
+                    blocker::install(loaded.set);
+                    println!("[adblock] {lists} filter lists loaded");
                 });
             });
 
