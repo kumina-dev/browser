@@ -1,8 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { TabState } from "../App";
 import { WindowControls } from "./WindowControls";
 
 type Props = { tabs: TabState[]; activeId: string | null };
+
+const DRAG_THRESHOLD = 4;
 
 const call = (cmd: string, args?: Record<string, unknown>) =>
   invoke(cmd, args).catch(console.error);
@@ -16,15 +19,147 @@ function tabLabel(tab: TabState) {
   }
 }
 
+type Drag = {
+  id: string;
+  from: number;
+  to: number;
+  startX: number;
+  startScroll: number;
+  started: boolean;
+  els: HTMLElement[];
+  centers: number[];
+  shift: number;
+};
+
 export function TabBar({ tabs, activeId }: Props) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<Drag | null>(null);
+  const settling = useRef(false);
+
+  const tabEls = () =>
+    Array.from(stripRef.current?.querySelectorAll<HTMLElement>(".tab") ?? []);
+
+  function clearTransforms() {
+    const strip = stripRef.current;
+    if (!strip) return;
+    strip.classList.remove("dragging");
+    const els = tabEls();
+    for (const el of els) {
+      el.classList.remove("drag");
+      el.style.transition = "none";
+      el.style.transform = "";
+    }
+    void strip.offsetWidth;
+    for (const el of els) el.style.transition = "";
+  }
+
+  function update(clientX: number) {
+    const d = drag.current;
+    const strip = stripRef.current;
+    if (!d || !strip) return;
+    const dx = clientX - d.startX + (strip.scrollLeft - d.startScroll);
+
+    if (!d.started) {
+      if (Math.abs(dx) < DRAG_THRESHOLD) return;
+      d.started = true;
+      strip.classList.add("dragging");
+      d.els[d.from].classList.add("drag");
+    }
+
+    const min = d.centers[0] - d.centers[d.from];
+    const max = d.centers[d.centers.length - 1] - d.centers[d.from];
+    const x = Math.max(min, Math.min(max, dx));
+    d.els[d.from].style.transform = `translateX(${x}px)`;
+
+    const center = d.centers[d.from] + x;
+    let to = 0;
+    d.centers.forEach((c, i) => {
+      if (i !== d.from && c < center) to++;
+    });
+    d.to = to;
+
+    d.els.forEach((el, i) => {
+      if (i === d.from) return;
+      let offset = 0;
+      if (d.from < to && i > d.from && i <= to) offset = -d.shift;
+      if (to < d.from && i >= to && i < d.from) offset = d.shift;
+      el.style.transform = offset ? `translateX(${offset}px)` : "";
+    });
+  }
+
+  function start(e: PointerEvent, index: number, id: string) {
+    if (e.button !== 0 || drag.current) return;
+    const strip = stripRef.current;
+    if (!strip) return;
+    const els = tabEls();
+    const sr = strip.getBoundingClientRect();
+    const rects = els.map((el) => el.getBoundingClientRect());
+    const gap = rects.length > 1 ? rects[1].left - rects[0].right : 0;
+    drag.current = {
+      id,
+      from: index,
+      to: index,
+      startX: e.clientX,
+      startScroll: strip.scrollLeft,
+      started: false,
+      els,
+      centers: rects.map((r) => r.left - sr.left + strip.scrollLeft + r.width / 2),
+      shift: rects[index].width + gap,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function end(commit: boolean) {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    call("activate_tab", { id: d.id });
+
+    if (commit && d.started && d.to !== d.from) {
+      // Keep transforms until Rust's new order renders, then clear before paint.
+      settling.current = true;
+      call("move_tab", { id: d.id, to: d.to }).then(() =>
+        setTimeout(() => {
+          if (settling.current) {
+            settling.current = false;
+            clearTransforms();
+          }
+        }, 300),
+      );
+    } else {
+      clearTransforms();
+    }
+  }
+
+  const order = tabs.map((t) => t.id).join(",");
+  useLayoutEffect(() => {
+    if (drag.current) end(false);
+    if (settling.current) {
+      settling.current = false;
+      clearTransforms();
+    }
+  }, [order]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && drag.current) end(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  
   return (
     <div class="tabbar" data-tauri-drag-region>
-      <div class="tabs">
-        {tabs.map((tab) => (
+      <div class="tabs" ref={stripRef}>
+        {tabs.map((tab, i) => (
           <div
             key={tab.id}
             class={`tab ${tab.id === activeId ? "active" : ""}`}
             title={tab.title}
+            onPointerDown={(e) => start(e, i, tab.id)}
+            onPointerMove={(e) => update(e.clientX)}
+            onPointerUp={() => end(true)}
+            onPointerCancel={() => end(false)}
             onMouseDown={(e) => {
               if (e.button === 0) call("activate_tab", { id: tab.id });
               if (e.button === 1) e.preventDefault();
@@ -38,7 +173,7 @@ export function TabBar({ tabs, activeId }: Props) {
             <button
               class="tab-close"
               aria-label="Close tab"
-              onMouseDown={(e) => e.stopPropagation()}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 call("close_tab", { id: tab.id });

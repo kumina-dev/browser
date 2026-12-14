@@ -271,6 +271,27 @@ fn cycle_tab(app: &AppHandle, delta: i32) {
     activate(app, &target);
 }
 
+fn move_tab_inner(app: &AppHandle, id: &str, to: usize) {
+    let moved = {
+        let state = app.state::<TabsState>();
+        let mut tabs = state.lock().unwrap();
+        match tabs.list.iter().position(|t| t.id == id) {
+            Some(from) => {
+                let to = to.min(tabs.list.len() - 1);
+                if from != to {
+                    let tab = tabs.list.remove(from);
+                    tabs.list.insert(to, tab);
+                }
+                from != to
+            }
+            None => false,
+        }
+    };
+    if moved {
+        emit_tabs(app);
+    }
+}
+
 fn focus_address(app: &AppHandle) {
     if let Some(ui) = app.get_webview("ui") {
         let _ = ui.set_focus();
@@ -400,6 +421,11 @@ async fn activate_tab(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn move_tab(app: AppHandle, id: String, to: usize) {
+    move_tab_inner(&app, &id, to);
+}
+
+#[tauri::command]
 async fn navigate(app: AppHandle, input: String) -> Result<(), String> {
     if input.trim().eq_ignore_ascii_case("browser://settings") {
         return open_settings_tab(&app);
@@ -501,6 +527,7 @@ pub fn run() {
             new_tab,
             close_tab,
             activate_tab,
+            move_tab,
             navigate,
             go_back,
             go_forward,

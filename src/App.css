@@ -60,3 +60,13 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
 .update-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .update-dot.installing { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
+
+.tabs.dragging .tab {
+  transition: transform 150ms ease;
+}
+
+.tabs.dragging .tab.drag {
+  transition: none;
+  position: relative;
+  z-index: 1;
+}
