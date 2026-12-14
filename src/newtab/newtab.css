@@ -1,0 +1,10 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+/* Transparent until the theme is known, so WebView2's background (set from Rust) shows through. */
+html[data-theme] body {
+  background: var(--bg-tab-active);
+}

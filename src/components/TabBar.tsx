@@ -12,6 +12,7 @@ const call = (cmd: string, args?: Record<string, unknown>) =>
 
 function tabLabel(tab: TabState) {
   if (tab.title) return tab.title;
+  if (tab.url === "browser://newtab") return "New tab";
   try {
     return new URL(tab.url).hostname || "New tab";
   } catch {

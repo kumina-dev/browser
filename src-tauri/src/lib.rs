@@ -9,9 +9,9 @@ use serde::Serialize;
 use settings::{engine_urls, Settings, SettingsStore};
 use tauri::{
     webview::{PageLoadEvent, WebviewBuilder},
-    window::WindowBuilder,
+    window::{Color, WindowBuilder},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    Url, Webview, WebviewUrl, Window, WindowEvent,
+    Theme, Url, Webview, WebviewUrl, Window, WindowEvent,
 };
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -154,9 +154,13 @@ fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
     };
 
     let builder = WebviewBuilder::new(&id, target)
+        .background_color(page_background(app))
         .initialization_script(COSMETIC_JS)
         .on_page_load(|webview, payload| {
-            let url = payload.url().to_string();
+            let raw = payload.url().to_string();
+            let url = internal_page(&raw)
+                .map(|page| format!("browser://{page}"))
+                .unwrap_or(raw);
             let loading = matches!(payload.event(), PageLoadEvent::Started);
             update_tab(webview.app_handle(), webview.label(), |t| {
                 t.url = url;
@@ -300,24 +304,44 @@ fn focus_address(app: &AppHandle) {
 }
 
 fn open_new_tab(app: &AppHandle) -> Result<(), String> {
-    let (home, _) = search_engine(app);
-    let url = Url::parse(home).map_err(|e| e.to_string())?;
-    create_tab(app, WebviewUrl::External(url))?;
+    create_tab(app, WebviewUrl::App("newtab.html".into()))?;
     focus_address(app);
     Ok(())
 }
 
-fn is_settings_url(url: &str) -> bool {
-    if url == "browser://settings" {
-        return true;
+/// "settings" for tauri.localhost/settings.html, localhost:1420/settings.html or browser://settings.
+fn internal_page(url: &str) -> Option<String> {
+    if let Some(name) = url.strip_prefix("browser://") {
+        return Some(name.to_string());
     }
-    let Ok(u) = Url::parse(url) else {
-        return false;
-    };
+    let u = Url::parse(url).ok()?;
     let internal = u.scheme() == "tauri"
         || u.host_str() == Some("tauri.localhost")
         || (u.host_str() == Some("localhost") && u.port() == Some(1420));
-    internal && u.path() == "/settings.html"
+    if !internal {
+        return None;
+    }
+    u.path()
+        .strip_prefix('/')?
+        .strip_suffix(".html")
+        .map(str::to_string)
+}
+
+/// Matches --bg-tab-active so tabs don't flash white before the page paints.
+fn page_background(app: &AppHandle) -> Color {
+    let dark = match app.state::<SettingsStore>().get().theme.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => app
+            .get_window("main")
+            .and_then(|w| w.theme().ok())
+            .map_or(true, |t| t == Theme::Dark),
+    };
+    if dark {
+        Color(0x2a, 0x2a, 0x30, 0xff)
+    } else {
+        Color(0xff, 0xff, 0xff, 0xff)
+    }
 }
 
 fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
@@ -327,7 +351,7 @@ fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
         let existing = tabs
             .list
             .iter()
-            .find(|t| is_settings_url(&t.url))
+            .find(|t| internal_page(&t.url).as_deref() == Some("settings"))
             .map(|t| t.id.clone());
         existing
     };
@@ -573,8 +597,7 @@ pub fn run() {
             #[cfg(windows)]
             native::install_shortcuts(&ui, handle.clone());
 
-            let (home, _) = search_engine(&handle);
-            create_tab(&handle, WebviewUrl::External(Url::parse(home)?))?;
+            create_tab(&handle, WebviewUrl::App("newtab.html".into()))?;
 
             tauri::async_runtime::spawn(check_for_update(handle.clone()));
 

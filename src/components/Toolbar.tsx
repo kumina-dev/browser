@@ -7,14 +7,16 @@ const call = (cmd: string, args?: Record<string, unknown>) =>
   invoke(cmd, args).catch(console.error);
 
 export function Toolbar({ url, loading, focusTick, update }: Props) {
+  const shown = url === "browser://newtab" ? "" : url;
+  
   const [installing, setInstalling] = useState(false);
-  const [text, setText] = useState(url);
+  const [text, setText] = useState(shown);
   const [editing, setEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!editing) setText(url);
-  }, [url, editing]);
+    if (!editing) setText(shown);
+  }, [shown, editing]);
 
   useEffect(() => {
     if (focusTick > 0) inputRef.current?.focus();
@@ -68,7 +70,7 @@ export function Toolbar({ url, loading, focusTick, update }: Props) {
           onBlur={() => setEditing(false)}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
-              setText(url);
+              setText(shown);
               e.currentTarget.blur();
             }
           }}
