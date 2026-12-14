@@ -9,6 +9,7 @@ pub struct Settings {
     pub theme: String,
     pub accent: String,
     pub adblock: bool,
+    pub restore_session: bool,
 }
 
 impl Default for Settings {
@@ -18,6 +19,7 @@ impl Default for Settings {
             theme: "dark".into(),
             accent: "#7c9cff".into(),
             adblock: true,
+            restore_session: true,
         }
     }
 }

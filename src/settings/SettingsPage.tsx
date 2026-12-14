@@ -11,6 +11,11 @@ const ENGINES = [
   { id: "bing", label: "Bing" },
 ];
 
+const STARTUP = [
+  { restore: true, label: "Restore previous tabs" },
+  { restore: false, label: "Open a new tab" },
+];
+
 const THEMES = [
   { id: "dark", label: "Dark" },
   { id: "light", label: "Light" },
@@ -54,21 +59,38 @@ function relative(ms: number) {
 
 function General({ settings, update }: SectionProps) {
   return (
-    <section>
-      <h2>Search engine</h2>
-      <p class="hint">Used for address bar searches.</p>
-      <div class="options">
-        {ENGINES.map((e) => (
-          <button
-            key={e.id}
-            class={`option ${settings.searchEngine === e.id ? "selected" : ""}`}
-            onClick={() => update({ searchEngine: e.id })}
-          >
-            {e.label}
-          </button>
-        ))}
-      </div>
-    </section>
+    <>
+      <section>
+        <h2>Search engine</h2>
+        <p class="hint">Used for address bar searches.</p>
+        <div class="options">
+          {ENGINES.map((e) => (
+            <button
+              key={e.id}
+              class={`option ${settings.searchEngine === e.id ? "selected" : ""}`}
+              onClick={() => update({ searchEngine: e.id })}
+            >
+              {e.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2>On startup</h2>
+        <div class="options">
+          {STARTUP.map((s) => (
+            <button
+              key={s.label}
+              class={`option ${settings.restoreSession === s.restore ? "selected" : ""}`}
+              onClick={() => update({ restoreSession: s.restore })}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </section>
+    </>
   );
 }
 

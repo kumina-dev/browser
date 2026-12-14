@@ -1,11 +1,13 @@
 mod blocker;
 #[cfg(windows)]
 mod native;
+mod session;
 mod settings;
 
 use std::sync::Mutex;
 
 use serde::Serialize;
+use session::{Session, SessionStore, SessionTab};
 use settings::{Settings, SettingsStore, engine_urls};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
@@ -37,11 +39,20 @@ struct TabsSnapshot {
     active_id: Option<String>,
 }
 
+struct ClosedTab {
+    url: String,
+    index: usize,
+}
+
+const MAX_CLOSED: usize = 25;
+
 #[derive(Default)]
 struct Tabs {
     list: Vec<TabInfo>,
     active: Option<String>,
     next_id: u32,
+    /// Most recently closed last.
+    closed: Vec<ClosedTab>,
 }
 
 type TabsState = Mutex<Tabs>;
@@ -57,7 +68,26 @@ fn snapshot(app: &AppHandle) -> TabsSnapshot {
 }
 
 fn emit_tabs(app: &AppHandle) {
-    let _ = app.emit_to("ui", "tabs-changed", snapshot(app));
+    let snap = snapshot(app);
+    save_session(app, &snap);
+    let _ = app.emit_to("ui", "tabs-changed", snap);
+}
+
+fn save_session(app: &AppHandle, snap: &TabsSnapshot) {
+    let active = snap
+        .active_id
+        .as_ref()
+        .and_then(|a| snap.tabs.iter().position(|t| &t.id == a))
+        .unwrap_or(0);
+    let tabs = snap
+        .tabs
+        .iter()
+        .map(|t| SessionTab {
+            url: t.url.clone(),
+            title: t.title.clone(),
+        })
+        .collect();
+    app.state::<SessionStore>().save(&Session { tabs, active });
 }
 
 fn update_tab(app: &AppHandle, id: &str, f: impl FnOnce(&mut TabInfo)) {
@@ -138,30 +168,42 @@ fn layout(app: &AppHandle) {
 
 // ---------- Tabs ----------
 
-fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
-    let window = app.get_window("main").ok_or("main window not found")?;
+/// Adds a tab to the list without a webview. It gets one on first activation.
+fn add_tab_entry(app: &AppHandle, url: String, title: String) -> String {
+    let state = app.state::<TabsState>();
+    let mut tabs = state.lock().unwrap();
+    tabs.next_id += 1;
+    let id = format!("tab-{}", tabs.next_id);
+    tabs.list.push(TabInfo {
+        id: id.clone(),
+        url,
+        title,
+        loading: false,
+    });
+    id
+}
 
+fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
     let initial_url = match &target {
         WebviewUrl::External(u) => u.to_string(),
         WebviewUrl::App(p) => format!("browser://{}", p.with_extension("").display()),
         _ => String::new(),
     };
+    let id = add_tab_entry(app, initial_url, String::new());
 
-    let id = {
+    if let Err(e) = create_webview(app, &id, target) {
         let state = app.state::<TabsState>();
-        let mut tabs = state.lock().unwrap();
-        tabs.next_id += 1;
-        let id = format!("tab-{}", tabs.next_id);
-        tabs.list.push(TabInfo {
-            id: id.clone(),
-            url: initial_url,
-            title: String::new(),
-            loading: true,
-        });
-        id
-    };
+        state.lock().unwrap().list.retain(|t| t.id != id);
+        return Err(e);
+    }
+    activate(app, &id);
+    Ok(id)
+}
 
-    let builder = WebviewBuilder::new(&id, target)
+fn create_webview(app: &AppHandle, id: &str, target: WebviewUrl) -> Result<(), String> {
+    let window = app.get_window("main").ok_or("main window not found")?;
+
+    let builder = WebviewBuilder::new(id, target)
         .background_color(page_background(app))
         .initialization_script(COSMETIC_JS)
         .on_page_load(|webview, payload| {
@@ -180,14 +222,9 @@ fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
         });
 
     let (pos, size) = content_bounds(&window);
-    let webview = match window.add_child(builder, pos, size) {
-        Ok(wv) => wv,
-        Err(e) => {
-            let state = app.state::<TabsState>();
-            state.lock().unwrap().list.retain(|t| t.id != id);
-            return Err(e.to_string());
-        }
-    };
+    let webview = window
+        .add_child(builder, pos, size)
+        .map_err(|e| e.to_string())?;
 
     #[cfg(windows)]
     {
@@ -196,22 +233,28 @@ fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
         native::install_adblock(&webview);
         native::install_cosmetic(&webview);
     }
-
-    activate(app, &id);
-    Ok(id)
+    Ok(())
 }
 
 fn activate(app: &AppHandle, id: &str) {
-    let ids: Vec<String> = {
+    let (ids, url) = {
         let state = app.state::<TabsState>();
         let mut tabs = state.lock().unwrap();
-        if !tabs.list.iter().any(|t| t.id == id) {
+        let Some(url) = tabs.list.iter().find(|t| t.id == id).map(|t| t.url.clone()) else {
             return;
-        }
+        };
         tabs.active = Some(id.to_string());
-        let ids = tabs.list.iter().map(|t| t.id.clone()).collect();
-        ids
+        let ids: Vec<String> = tabs.list.iter().map(|t| t.id.clone()).collect();
+        (ids, url)
     };
+
+    // Restored tabs get their webview the first time they're shown.
+    if app.get_webview(id).is_none() {
+        let target = tab_target(&url).unwrap_or(WebviewUrl::App("newtab.html".into()));
+        if let Err(e) = create_webview(app, id, target) {
+            eprintln!("[tabs] could not load {url}: {e}");
+        }
+    }
 
     if let Some(wv) = app.get_webview(id) {
         let _ = wv.show();
@@ -233,7 +276,14 @@ fn close_tab_inner(app: &AppHandle, id: &str) {
         let result = match pos {
             None => (false, false, None),
             Some(idx) => {
-                tabs.list.remove(idx);
+                let tab = tabs.list.remove(idx);
+                if tabs.closed.len() == MAX_CLOSED {
+                    tabs.closed.remove(0);
+                }
+                tabs.closed.push(ClosedTab {
+                    url: tab.url,
+                    index: idx,
+                });
                 let next = if tabs.list.is_empty() {
                     None
                 } else if tabs.active.as_deref() == Some(id) {
@@ -262,6 +312,22 @@ fn close_tab_inner(app: &AppHandle, id: &str) {
     match next {
         Some(n) => activate(app, &n),
         None => emit_tabs(app),
+    }
+}
+
+fn reopen_tab(app: &AppHandle) {
+    let closed = {
+        let state = app.state::<TabsState>();
+        let closed = state.lock().unwrap().closed.pop();
+        closed
+    };
+    let Some(closed) = closed else {
+        return;
+    };
+    let target = tab_target(&closed.url).unwrap_or(WebviewUrl::App("newtab.html".into()));
+    match create_tab(app, target) {
+        Ok(id) => move_tab_inner(app, &id, closed.index),
+        Err(e) => eprintln!("[tabs] could not reopen {}: {e}", closed.url),
     }
 }
 
@@ -338,6 +404,34 @@ fn internal_page(url: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Inverse of the URL a tab stores: browser://x → x.html, anything else as is.
+fn tab_target(url: &str) -> Option<WebviewUrl> {
+    if let Some(page) = url.strip_prefix("browser://") {
+        return Some(WebviewUrl::App(format!("{page}.html").into()));
+    }
+    Url::parse(url).ok().map(WebviewUrl::External)
+}
+
+/// Restores the last session's tabs (only the active one is loaded), or opens a new tab page.
+fn restore_session(app: &AppHandle) -> Result<(), String> {
+    let session = if app.state::<SettingsStore>().get().restore_session {
+        app.state::<SessionStore>().load()
+    } else {
+        None
+    };
+    let Some(session) = session else {
+        return create_tab(app, WebviewUrl::App("newtab.html".into())).map(|_| ());
+    };
+    let ids: Vec<String> = session
+        .tabs
+        .into_iter()
+        .map(|tab| add_tab_entry(app, tab.url, tab.title))
+        .collect();
+    let active = ids.get(session.active).unwrap_or(&ids[0]);
+    activate(app, active);
+    Ok(())
+}
+
 /// Matches --bg-tab-active so tabs don't flash white before the page paints.
 fn page_background(app: &AppHandle) -> Color {
     let dark = match app.state::<SettingsStore>().get().theme.as_str() {
@@ -379,6 +473,7 @@ fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
 
 enum Shortcut {
     NewTab,
+    ReopenTab,
     CloseTab,
     NextTab,
     PrevTab,
@@ -390,6 +485,7 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
         Shortcut::NewTab => {
             let _ = open_new_tab(app);
         }
+        Shortcut::ReopenTab => reopen_tab(app),
         Shortcut::CloseTab => {
             if let Some(id) = active_id(app) {
                 close_tab_inner(app, &id);
@@ -624,6 +720,7 @@ pub fn run() {
 
             let data_dir = app.path().app_data_dir()?;
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
+            app.manage(SessionStore::new(data_dir.join("session.json")));
             blocker::set_enabled(app.state::<SettingsStore>().get().adblock);
 
             // Filter lists load in the background; the engine itself lives on the main thread.
@@ -655,7 +752,7 @@ pub fn run() {
             #[cfg(windows)]
             native::install_shortcuts(&ui, handle.clone());
 
-            create_tab(&handle, WebviewUrl::App("newtab.html".into()))?;
+            restore_session(&handle)?;
 
             tauri::async_runtime::spawn(check_for_update(handle.clone()));
 

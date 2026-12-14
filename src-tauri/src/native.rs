@@ -36,6 +36,7 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
             let shift = GetKeyState(VK_SHIFT) < 0;
 
             let shortcut = match key {
+                0x54 if shift => Shortcut::ReopenTab,
                 0x54 => Shortcut::NewTab,
                 0x57 => Shortcut::CloseTab,
                 0x4C => Shortcut::FocusAddress,

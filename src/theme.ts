@@ -7,6 +7,7 @@ export type Settings = {
   theme: "dark" | "light" | "system";
   accent: string;
   adblock: boolean;
+  restoreSession: boolean;
 };
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
