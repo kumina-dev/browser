@@ -10,6 +10,10 @@ pub struct Settings {
     pub accent: String,
     pub adblock: bool,
     pub restore_session: bool,
+    /// Days of history to keep; 0 = forever.
+    pub history_days: u32,
+    /// Ask the search engine for address bar suggestions (sends what's typed).
+    pub search_suggestions: bool,
 }
 
 impl Default for Settings {
@@ -20,6 +24,8 @@ impl Default for Settings {
             accent: "#7c9cff".into(),
             adblock: true,
             restore_session: true,
+            history_days: 90,
+            search_suggestions: true,
         }
     }
 }
@@ -59,6 +65,9 @@ impl SettingsStore {
             && new.accent[1..].chars().all(|c| c.is_ascii_hexdigit());
         if !valid_accent {
             new.accent = defaults.accent;
+        }
+        if !matches!(new.history_days, 0 | 7 | 30 | 90 | 365) {
+            new.history_days = defaults.history_days;
         }
 
         let json = serde_json::to_string_pretty(&new).map_err(|e| e.to_string())?;

@@ -61,6 +61,7 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
                 0x57 => Shortcut::CloseTab,
                 0x4C => Shortcut::FocusAddress,
                 0x46 => Shortcut::Find,
+                0x48 => Shortcut::History,
                 VK_TAB if shift => Shortcut::PrevTab,
                 VK_TAB => Shortcut::NextTab,
                 _ => return Ok(()),
@@ -94,6 +95,7 @@ pub fn install_source_tracking(webview: &Webview, app: AppHandle) {
             let mut src = PWSTR::null();
             sender.Source(&mut src)?;
             let url = take_pwstr(src);
+            crate::record_visit(&app, &id, &url);
             update_tab(&app, &id, |t| t.url = url);
             Ok(())
         }));
@@ -297,6 +299,7 @@ pub fn install_favicon(webview: &Webview, app: AppHandle) {
             let mut uri = PWSTR::null();
             sender.FaviconUri(&mut uri)?;
             let favicon = take_pwstr(uri);
+            crate::record_favicon(&app, &id, &favicon);
             update_tab(&app, &id, |t| t.favicon = favicon);
             Ok(())
         }));

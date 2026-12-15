@@ -9,8 +9,10 @@ A lightweight Windows browser with its own UI on top of WebView2.
 - New tab page with clock and search
 - Find in page (Ctrl+F), kept per tab
 - Zoom (Ctrl+wheel, Ctrl+/−/0) remembered per site
+- History (Ctrl+H) with search, kept for as long as you choose
+- Address bar suggestions from history and your search engine (can be turned off)
 - Built-in ad blocking (EasyList + EasyPrivacy via adblock-rust), network and cosmetic
-- Settings: search engine, theme, accent color
+- Settings: search engine, theme, accent color, history retention
 
 ## Stack
 
@@ -35,4 +37,4 @@ The installer ends up in `src-tauri/target/release/bundle/nsis/`.
 
 ## Data
 
-Settings and cached filter lists live in `%APPDATA%\dev.kumina.browser`.
+Settings, history, per-site zoom and cached filter lists live in `%APPDATA%\dev.kumina.browser`.

@@ -14,6 +14,7 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
 }
 .option:hover { background: var(--bg-hover); }
 .option.selected { border-color: var(--accent); }
+.option.danger { border-color: var(--close-hover); color: var(--close-hover); }
 
 .swatches { display: flex; gap: 12px; margin-top: 12px; }
 .swatch {

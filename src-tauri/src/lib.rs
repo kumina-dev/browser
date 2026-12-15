@@ -1,9 +1,11 @@
 mod blocker;
+mod history;
 #[cfg(windows)]
 mod native;
 mod network;
 mod session;
 mod settings;
+mod suggest;
 mod zoom;
 
 use std::sync::Mutex;
@@ -45,6 +47,9 @@ struct TabInfo {
     zoom: f64,
     /// Open find box for this tab; None when closed.
     find: Option<FindState>,
+    /// History row of the page this tab is on, so its title can be filled in.
+    #[serde(skip)]
+    visit: Option<(i64, String)>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -169,6 +174,7 @@ fn content_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>)
 }
 
 fn layout(app: &AppHandle) {
+    hide_suggest(app);
     let Some(window) = app.get_window("main") else {
         return;
     };
@@ -216,6 +222,7 @@ fn add_tab_entry(app: &AppHandle, url: String, title: String, favicon: String) -
         can_go_forward: false,
         zoom: 1.0,
         find: None,
+        visit: None,
     });
     id
 }
@@ -311,7 +318,9 @@ fn create_webview(
             update_tab(webview.app_handle(), webview.label(), |t| t.url = url);
         })
         .on_document_title_changed(|webview, title| {
-            update_tab(webview.app_handle(), webview.label(), |t| t.title = title);
+            let app = webview.app_handle();
+            update_tab(app, webview.label(), |t| t.title = title.clone());
+            record_title(app, webview.label(), &title);
         });
     if let Some(environment) = environment {
         builder = builder.with_environment(environment);
@@ -341,6 +350,7 @@ fn create_webview(
 }
 
 fn activate(app: &AppHandle, id: &str) {
+    hide_suggest(app);
     let (ids, url) = {
         let state = app.state::<TabsState>();
         let mut tabs = state.lock().unwrap();
@@ -553,21 +563,25 @@ fn page_background(app: &AppHandle) -> Color {
     }
 }
 
-fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
+/// Internal pages that are opened once and reused: settings, history.
+const SINGLE_PAGES: [&str; 2] = ["settings", "history"];
+
+/// Switches to the page's tab if one is open, otherwise opens it in a new tab.
+fn open_internal_tab(app: &AppHandle, page: &str) -> Result<(), String> {
     let existing = {
         let state = app.state::<TabsState>();
         let tabs = state.lock().unwrap();
         let existing = tabs
             .list
             .iter()
-            .find(|t| internal_page(&t.url).as_deref() == Some("settings"))
+            .find(|t| internal_page(&t.url).as_deref() == Some(page))
             .map(|t| t.id.clone());
         existing
     };
     match existing {
         Some(id) => activate(app, &id),
         None => {
-            create_tab(app, WebviewUrl::App("settings.html".into()), false)?;
+            create_tab(app, WebviewUrl::App(format!("{page}.html").into()), false)?;
         }
     }
     Ok(())
@@ -583,6 +597,7 @@ enum Shortcut {
     PrevTab,
     FocusAddress,
     Find,
+    History,
 }
 
 fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
@@ -600,6 +615,9 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
         Shortcut::PrevTab => cycle_tab(app, -1),
         Shortcut::FocusAddress => focus_address(app),
         Shortcut::Find => open_find(app),
+        Shortcut::History => {
+            let _ = open_internal_tab(app, "history");
+        }
     }
 }
 
@@ -664,12 +682,20 @@ fn move_tab(app: AppHandle, id: String, to: usize) {
 
 #[tauri::command]
 async fn navigate(app: AppHandle, input: String) -> Result<(), String> {
-    if input.trim().eq_ignore_ascii_case("browser://settings") {
-        return open_settings_tab(&app);
+    navigate_inner(&app, &input)
+}
+
+/// Opens what was typed in the active tab: an internal page, an address, or a search.
+fn navigate_inner(app: &AppHandle, input: &str) -> Result<(), String> {
+    let typed = input.trim().to_ascii_lowercase();
+    if let Some(page) = typed.strip_prefix("browser://") {
+        if SINGLE_PAGES.contains(&page) {
+            return open_internal_tab(app, page);
+        }
     }
-    let (_, search_url) = search_engine(&app);
-    let url = resolve_input(&input, search_url).ok_or("empty input")?;
-    active_tab(&app)?.navigate(url).map_err(|e| e.to_string())
+    let (_, search_url) = search_engine(app);
+    let url = resolve_input(input, search_url).ok_or("empty input")?;
+    active_tab(app)?.navigate(url).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -696,6 +722,157 @@ fn stop(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn reset_zoom(app: AppHandle) -> Result<(), String> {
     active_tab(&app)?.set_zoom(1.0).map_err(|e| e.to_string())
+}
+
+// ---------- History ----------
+
+/// A tab's address changed: a new visit, unless it's the same page (reload, #fragment).
+fn record_visit(app: &AppHandle, id: &str, url: &str) {
+    let state = app.state::<TabsState>();
+    let mut tabs = state.lock().unwrap();
+    let Some(tab) = tabs.list.iter_mut().find(|t| t.id == id) else {
+        return;
+    };
+    if internal_page(url).is_some() || !history::recordable(url) {
+        // Not recorded; also stops this page's title landing on the previous visit.
+        tab.visit = None;
+        return;
+    }
+    if tab
+        .visit
+        .as_ref()
+        .is_some_and(|(_, last)| history::same_page(last, url))
+    {
+        return;
+    }
+    tab.visit = app
+        .state::<history::History>()
+        .add(url)
+        .map(|row| (row, url.to_string()));
+}
+
+/// The history row of the page a tab is on, if that page is recorded.
+fn visit_row(app: &AppHandle, id: &str) -> Option<i64> {
+    let state = app.state::<TabsState>();
+    let tabs = state.lock().unwrap();
+    let tab = tabs.list.iter().find(|t| t.id == id)?;
+    tab.visit.as_ref().map(|(row, _)| *row)
+}
+
+/// Titles arrive after the address; they belong to the tab's latest visit.
+fn record_title(app: &AppHandle, id: &str, title: &str) {
+    if let Some(row) = visit_row(app, id) {
+        app.state::<history::History>().set_title(row, title);
+    }
+}
+
+fn record_favicon(app: &AppHandle, id: &str, favicon: &str) {
+    if let Some(row) = visit_row(app, id) {
+        app.state::<history::History>().set_favicon(row, favicon);
+    }
+}
+
+const HISTORY_PAGE: u32 = 100;
+const SUGGESTIONS: usize = 4;
+
+/// Whether the suggestion list is showing, so it's only raised when it appears.
+#[derive(Default)]
+struct SuggestShown(std::sync::atomic::AtomicBool);
+
+const SUGGEST_ROW: f64 = 36.0;
+const SUGGEST_PADDING: f64 = 8.0;
+
+/// Shows the suggestion list at the given spot (logical px, from the address bar's box)
+/// with room for `rows` rows. The rows themselves go from the UI straight to the list.
+#[tauri::command]
+fn suggest_show(app: AppHandle, x: f64, y: f64, width: f64, rows: u32) -> Result<(), String> {
+    let list = app
+        .get_webview("suggest")
+        .ok_or("suggestion list not found")?;
+    let height = f64::from(rows) * SUGGEST_ROW + SUGGEST_PADDING;
+    list.set_position(LogicalPosition::new(x, y))
+        .map_err(|e| e.to_string())?;
+    list.set_size(LogicalSize::new(width, height))
+        .map_err(|e| e.to_string())?;
+    let shown = &app.state::<SuggestShown>().0;
+    if !shown.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let _ = list.show();
+        // Tab webviews created later sit above it.
+        native::raise(&list);
+    }
+    Ok(())
+}
+
+fn hide_suggest(app: &AppHandle) {
+    let shown = &app.state::<SuggestShown>().0;
+    if shown.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if let Some(list) = app.get_webview("suggest") {
+            let _ = list.hide();
+        }
+    }
+}
+
+#[tauri::command]
+fn suggest_hide(app: AppHandle) {
+    hide_suggest(&app);
+}
+
+/// A row was picked (Enter or click). Search suggestions always search, even when they
+/// look like an address ("github.com"). Focus goes to the page.
+#[tauri::command]
+async fn suggest_pick(app: AppHandle, input: String, search: bool) -> Result<(), String> {
+    hide_suggest(&app);
+    let _ = app.emit_to("ui", "suggest-picked", ());
+    if search {
+        let (_, search_url) = search_engine(&app);
+        let url = Url::parse_with_params(search_url, &[("q", input.trim())])
+            .map_err(|e| e.to_string())?;
+        active_tab(&app)?.navigate(url).map_err(|e| e.to_string())?;
+    } else {
+        navigate_inner(&app, &input)?;
+    }
+    if let Ok(tab) = active_tab(&app) {
+        let _ = tab.set_focus();
+    }
+    Ok(())
+}
+
+/// Address bar suggestions from history. Instant, unlike suggest_search.
+#[tauri::command]
+async fn suggest_history(app: AppHandle, query: String) -> Vec<history::Match> {
+    app.state::<history::History>()
+        .suggest(query.trim(), SUGGESTIONS as u32)
+}
+
+/// Address bar suggestions from the search engine; none when the setting is off or the
+/// text is already an address.
+#[tauri::command]
+async fn suggest_search(app: AppHandle, query: String) -> Vec<String> {
+    let settings = app.state::<SettingsStore>().get();
+    let query = query.trim().to_string();
+    if !settings.search_suggestions || query.is_empty() || query.contains("://") {
+        return Vec::new();
+    }
+    let engine = settings.search_engine;
+    tauri::async_runtime::spawn_blocking(move || suggest::fetch(&engine, &query, SUGGESTIONS))
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn history_list(app: AppHandle, query: String, before: Option<i64>) -> Vec<history::Visit> {
+    app.state::<history::History>()
+        .list(query.trim(), before, HISTORY_PAGE)
+}
+
+#[tauri::command]
+async fn history_delete(app: AppHandle, id: i64) {
+    app.state::<history::History>().delete(id);
+}
+
+#[tauri::command]
+async fn history_clear(app: AppHandle) {
+    app.state::<history::History>().clear();
 }
 
 // ---------- Find in page ----------
@@ -832,15 +1009,19 @@ fn get_settings(app: AppHandle) -> Settings {
 
 #[tauri::command]
 fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    let before = app.state::<SettingsStore>().get().history_days;
     let saved = app.state::<SettingsStore>().set(settings)?;
     blocker::set_enabled(saved.adblock);
+    if saved.history_days != before {
+        app.state::<history::History>().prune(saved.history_days);
+    }
     let _ = app.emit("settings-changed", saved);
     Ok(())
 }
 
 #[tauri::command]
 async fn open_settings(app: AppHandle) -> Result<(), String> {
-    open_settings_tab(&app)
+    open_internal_tab(&app, "settings")
 }
 
 #[tauri::command]
@@ -935,6 +1116,7 @@ pub fn run() {
         .manage(TabsState::default())
         .manage(PendingUpdate::default())
         .manage(FindShown::default())
+        .manage(SuggestShown::default())
         .invoke_handler(tauri::generate_handler![
             get_tabs,
             new_tab,
@@ -951,6 +1133,14 @@ pub fn run() {
             find_next,
             find_previous,
             find_close,
+            history_list,
+            history_delete,
+            history_clear,
+            suggest_history,
+            suggest_search,
+            suggest_show,
+            suggest_hide,
+            suggest_pick,
             get_settings,
             set_settings,
             open_settings,
@@ -968,6 +1158,9 @@ pub fn run() {
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
             app.manage(SessionStore::new(data_dir.join("session.json")));
             app.manage(zoom::ZoomStore::load(data_dir.join("zoom.json")));
+            let history = history::History::open(&data_dir.join("history.db"));
+            history.prune(app.state::<SettingsStore>().get().history_days);
+            app.manage(history);
             blocker::set_enabled(app.state::<SettingsStore>().get().adblock);
 
             // Filter lists load in the background; the engine itself lives on the main thread.
@@ -1010,6 +1203,17 @@ pub fn run() {
             let _ = find.hide();
             #[cfg(windows)]
             native::install_shortcuts(&find, handle.clone());
+
+            // Address bar suggestions, placed and sized by suggest_show.
+            let suggest = window.add_child(
+                WebviewBuilder::new("suggest", WebviewUrl::App("suggest.html".into()))
+                    .background_color(page_background(&handle)),
+                LogicalPosition::new(0.0, UI_HEIGHT),
+                LogicalSize::new(400.0, 100.0),
+            )?;
+            let _ = suggest.hide();
+            #[cfg(windows)]
+            native::install_shortcuts(&suggest, handle.clone());
 
             restore_session(&handle)?;
 

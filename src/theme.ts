@@ -8,6 +8,10 @@ export type Settings = {
   accent: string;
   adblock: boolean;
   restoreSession: boolean;
+  /** Days of history to keep; 0 = forever. */
+  historyDays: number;
+  /** Ask the search engine for address bar suggestions. */
+  searchSuggestions: boolean;
 };
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");

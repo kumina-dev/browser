@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
+import { looksLikeAddress, pickArgs } from "../suggest/rows";
+import { useSuggestions } from "./useSuggestions";
 
 type Props = {
   url: string;
@@ -33,6 +35,7 @@ export function Toolbar({
   const [text, setText] = useState(shown);
   const [editing, setEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const suggest = useSuggestions(inputRef);
 
   useEffect(() => {
     if (!editing) setText(shown);
@@ -42,11 +45,14 @@ export function Toolbar({
     if (focusTick > 0) inputRef.current?.focus();
   }, [focusTick]);
 
+  // Enter: the highlighted suggestion, or what's typed (which may be newer than the list).
   const submit = (e: Event) => {
     e.preventDefault();
-    call("navigate", { input: text });
+    const row = suggest.picked() ?? { kind: "input", text, isAddress: looksLikeAddress(text) };
+    suggest.hide();
     setEditing(false);
     inputRef.current?.blur();
+    call("suggest_pick", pickArgs(row));
   };
 
   return (
@@ -85,14 +91,25 @@ export function Toolbar({
           placeholder="Search or enter address"
           spellcheck={false}
           value={text}
-          onInput={(e) => setText(e.currentTarget.value)}
+          onInput={(e) => {
+            setText(e.currentTarget.value);
+            suggest.onInput(e.currentTarget.value);
+          }}
           onFocus={(e) => {
             setEditing(true);
             e.currentTarget.select();
           }}
-          onBlur={() => setEditing(false)}
+          onBlur={() => {
+            setEditing(false);
+            // Not at once: a click in the list blurs the address bar before it lands.
+            window.setTimeout(suggest.hide, 150);
+          }}
           onKeyDown={(e) => {
+            if (e.key === "ArrowDown" && suggest.move(1)) e.preventDefault();
+            if (e.key === "ArrowUp" && suggest.move(-1)) e.preventDefault();
             if (e.key === "Escape") {
+              // First Esc closes the list, the next one gives up editing.
+              if (suggest.open) return suggest.hide();
               setText(shown);
               e.currentTarget.blur();
             }

@@ -1,0 +1,48 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+
+/* Transparent until the theme is known, so WebView2's background (set from Rust) shows through. */
+html[data-theme] body { background: var(--bg); color: var(--fg); }
+
+.history { max-width: 800px; margin: 0 auto; padding: 48px 24px; }
+header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+h1 { font-size: 24px; font-weight: 600; margin: 0; }
+
+.clear {
+  font: inherit; color: var(--fg); background: var(--bg-input); cursor: pointer;
+  border: 1px solid transparent; border-radius: 8px; padding: 8px 16px;
+}
+.clear:hover { background: var(--bg-hover); }
+.clear.confirm { border-color: var(--close-hover); color: var(--close-hover); }
+
+.search {
+  width: 100%; height: 38px; padding: 0 14px; margin-bottom: 8px;
+  border: 1px solid transparent; border-radius: 19px; outline: none;
+  background: var(--bg-input); color: var(--fg); font: inherit;
+}
+.search:focus { border-color: var(--accent); }
+
+section { padding-top: 16px; }
+h2 { font-size: 13px; font-weight: 600; color: var(--fg-muted); margin: 0 0 4px; padding: 0 8px; }
+
+.visit {
+  display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 8px; border-radius: 8px;
+}
+.visit:hover { background: var(--bg-hover); }
+.time { width: 44px; flex-shrink: 0; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.icon { width: 16px; height: 16px; flex-shrink: 0; }
+.icon.blank { border-radius: 50%; background: var(--bg-hover); }
+.title {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--fg); text-decoration: none;
+}
+.title:hover { text-decoration: underline; }
+.host { flex: 1 1 0; min-width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--fg-muted); }
+.remove {
+  width: 24px; height: 24px; flex-shrink: 0; display: grid; place-items: center; border-radius: 6px;
+  color: var(--fg-muted); background: none; border: 0; cursor: pointer; visibility: hidden;
+}
+.visit:hover .remove { visibility: visible; }
+.remove:hover { background: var(--bg-input); color: var(--fg); }
+
+.empty { color: var(--fg-muted); text-align: center; padding: 48px 0; }

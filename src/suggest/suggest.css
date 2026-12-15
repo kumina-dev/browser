@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; user-select: none; }
+
+/* Transparent until the theme is known, so WebView2's background (set from Rust) shows through. */
+html[data-theme] body { background: var(--bg-tab-active); }
+
+/* Height must match SUGGEST_ROW (36) and SUGGEST_PADDING (8) in lib.rs. */
+.rows {
+  list-style: none; margin: 0; padding: 4px 0; height: 100%;
+  border: 1px solid var(--bg-hover);
+}
+.row {
+  height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  color: var(--fg); cursor: default;
+}
+.row:hover { background: var(--bg-input); }
+.row.selected { background: var(--bg-hover); }
+.icon { width: 16px; height: 16px; flex-shrink: 0; color: var(--fg-muted); }
+.main { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.secondary {
+  flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--fg-muted);
+}
+.secondary::before { content: "— "; }

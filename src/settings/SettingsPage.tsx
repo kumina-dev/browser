@@ -16,6 +16,14 @@ const STARTUP = [
   { restore: false, label: "Open a new tab" },
 ];
 
+const RETENTION = [
+  { days: 7, label: "7 days" },
+  { days: 30, label: "30 days" },
+  { days: 90, label: "90 days" },
+  { days: 365, label: "1 year" },
+  { days: 0, label: "Forever" },
+];
+
 const THEMES = [
   { id: "dark", label: "Dark" },
   { id: "light", label: "Light" },
@@ -27,6 +35,7 @@ const ACCENTS = ["#7c9cff", "#5cc8a8", "#f0a05a", "#e76f8a", "#b48cf2", "#9aa0a6
 const TABS = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
+  { id: "history", label: "History" },
   { id: "adblock", label: "Ad blocking" },
   { id: "about", label: "About" },
 ] as const;
@@ -73,6 +82,25 @@ function General({ settings, update }: SectionProps) {
               {e.label}
             </button>
           ))}
+        </div>
+      </section>
+
+      <section>
+        <div class="row">
+          <div>
+            <h2>Search suggestions</h2>
+            <p class="hint">
+              Suggests searches while you type in the address bar. What you type is sent to{" "}
+              {ENGINES.find((e) => e.id === settings.searchEngine)?.label ?? "the search engine"}.
+            </p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.searchSuggestions}
+            aria-label="Search suggestions"
+            class={`switch ${settings.searchSuggestions ? "on" : ""}`}
+            onClick={() => update({ searchSuggestions: !settings.searchSuggestions })}
+          />
         </div>
       </section>
 
@@ -125,6 +153,61 @@ function Appearance({ settings, update }: SectionProps) {
               onClick={() => update({ accent: c })}
             />
           ))}
+        </div>
+      </section>
+    </>
+  );
+}
+
+function History({ settings, update }: SectionProps) {
+  const [confirm, setConfirm] = useState(false);
+  const [cleared, setCleared] = useState(false);
+
+  useEffect(() => {
+    if (!confirm) return;
+    const timer = setTimeout(() => setConfirm(false), 3000);
+    return () => clearTimeout(timer);
+  }, [confirm]);
+
+  const clear = () => {
+    if (!confirm) {
+      setConfirm(true);
+      return;
+    }
+    setConfirm(false);
+    invoke("history_clear")
+      .then(() => setCleared(true))
+      .catch(console.error);
+  };
+
+  return (
+    <>
+      <section>
+        <h2>Keep history for</h2>
+        <p class="hint">Older visits are deleted. Shortening this deletes them right away.</p>
+        <div class="options">
+          {RETENTION.map((r) => (
+            <button
+              key={r.days}
+              class={`option ${settings.historyDays === r.days ? "selected" : ""}`}
+              onClick={() => update({ historyDays: r.days })}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <h2>Browsing history</h2>
+        <p class="hint">{cleared ? "History cleared." : "Every page you've visited, by day."}</p>
+        <div class="options">
+          <button class="option" onClick={() => invoke("navigate", { input: "browser://history" })}>
+            Open history
+          </button>
+          <button class={`option ${confirm ? "danger" : ""}`} onClick={clear}>
+            {confirm ? "Click again to clear" : "Clear history"}
+          </button>
         </div>
       </section>
     </>
@@ -274,6 +357,7 @@ export function SettingsPage() {
 
       {tab === "general" && <General settings={settings} update={update} />}
       {tab === "appearance" && <Appearance settings={settings} update={update} />}
+      {tab === "history" && <History settings={settings} update={update} />}
       {tab === "adblock" && <AdBlocking settings={settings} update={update} />}
       {tab === "about" && <About />}
     </main>
