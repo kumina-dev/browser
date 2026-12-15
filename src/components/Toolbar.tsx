@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
 import { looksLikeAddress, pickArgs } from "../suggest/rows";
 import { useSuggestions } from "./useSuggestions";
+import { ExtensionButtons } from "./ExtensionButtons";
 
 type Props = {
   url: string;
@@ -128,6 +129,7 @@ export function Toolbar({
         {/* While a page loads the progress bar already says so. */}
         <span class={network && !loading ? "net-dot on" : "net-dot"} />
       </form>
+      <ExtensionButtons />
       {update && (
         <button
           class="nav-btn update-btn"

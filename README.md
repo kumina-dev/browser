@@ -11,8 +11,9 @@ A lightweight Windows browser with its own UI on top of WebView2.
 - Zoom (Ctrl+wheel, Ctrl+/−/0) remembered per site
 - History (Ctrl+H) with search, kept for as long as you choose
 - Address bar suggestions from history and your search engine (can be turned off)
+- Chrome extensions from the Chrome Web Store, for your own password manager (tested with Proton Pass and Bitwarden): autofill, passkeys, toolbar popup and its shortcut, daily updates
 - Built-in ad blocking (EasyList + EasyPrivacy via adblock-rust), network and cosmetic
-- Settings: search engine, theme, accent color, history retention
+- Settings: search engine, theme, accent color, history retention, extensions
 
 ## Stack
 
@@ -37,4 +38,4 @@ The installer ends up in `src-tauri/target/release/bundle/nsis/`.
 
 ## Data
 
-Settings, history, per-site zoom and cached filter lists live in `%APPDATA%\dev.kumina.browser`.
+Settings, history, per-site zoom, extensions and cached filter lists live in `%APPDATA%\dev.kumina.browser`. Browsing data (cookies, extension storage) is in `%LOCALAPPDATA%\dev.kumina.browser`: `EBWebView` for websites and extensions, `UIWebView` for the browser's own pages.

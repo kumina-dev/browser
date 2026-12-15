@@ -20,4 +20,13 @@
   window.addEventListener("auxclick", (e) => {
     if (e.button === 1) open(e);
   });
+
+  // The mouse's back/forward buttons: WebView2 handles them within this webview, Rust
+  // only when the tab's history crosses between an internal page and a website.
+  window.addEventListener("mouseup", (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    window.chrome.webview.postMessage(
+      JSON.stringify({ kind: "browser-history", back: e.button === 3 })
+    );
+  });
 })();

@@ -47,3 +47,20 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
 
 .option:disabled { opacity: 0.6; cursor: default; }
 .error { margin: 8px 0 0; color: var(--close-hover); font-size: 13px; }
+
+.text {
+  flex: 1; min-width: 0; font: inherit; color: var(--fg); background: var(--bg-input);
+  border: 1px solid transparent; border-radius: 8px; padding: 8px 12px; outline: none;
+}
+.text:focus { border-color: var(--accent); }
+.text:disabled { opacity: 0.6; }
+
+.extensions { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.extension { display: flex; align-items: center; gap: 12px; }
+.ext-icon { width: 32px; height: 32px; flex-shrink: 0; object-fit: contain; }
+.ext-icon.placeholder {
+  display: grid; place-items: center; border-radius: 8px;
+  background: var(--bg-input); color: var(--fg-muted); font-weight: 600;
+}
+.ext-text { flex: 1; min-width: 0; }
+.ext-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

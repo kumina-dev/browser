@@ -1,4 +1,5 @@
 mod blocker;
+mod extensions;
 mod history;
 #[cfg(windows)]
 mod native;
@@ -50,6 +51,29 @@ struct TabInfo {
     /// History row of the page this tab is on, so its title can be filled in.
     #[serde(skip)]
     visit: Option<(i64, String)>,
+    #[serde(skip)]
+    cross: Crossing,
+}
+
+/// Back/forward over the line between internal pages and websites, which live in
+/// different webviews (see `cross`). Not saved.
+#[derive(Clone, Default)]
+struct Crossing {
+    /// Where Back goes once the webview has no history of its own left.
+    back_to: Option<String>,
+    forward_to: Option<String>,
+    /// The webview's own history.
+    can_go_back: bool,
+    can_go_forward: bool,
+    /// Just made by `cross`: its first page load keeps `forward_to`.
+    fresh: bool,
+}
+
+impl TabInfo {
+    fn refresh_history(&mut self) {
+        self.can_go_back = self.cross.can_go_back || self.cross.back_to.is_some();
+        self.can_go_forward = self.cross.can_go_forward || self.cross.forward_to.is_some();
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -175,6 +199,7 @@ fn content_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>)
 
 fn layout(app: &AppHandle) {
     hide_suggest(app);
+    close_ext_popup(app, false);
     let Some(window) = app.get_window("main") else {
         return;
     };
@@ -211,8 +236,13 @@ fn add_tab_entry(app: &AppHandle, url: String, title: String, favicon: String) -
     let mut tabs = state.lock().unwrap();
     tabs.next_id += 1;
     let id = format!("tab-{}", tabs.next_id);
-    tabs.list.push(TabInfo {
-        id: id.clone(),
+    tabs.list.push(tab_info(id.clone(), url, title, favicon));
+    id
+}
+
+fn tab_info(id: String, url: String, title: String, favicon: String) -> TabInfo {
+    TabInfo {
+        id,
         url,
         title,
         loading: false,
@@ -223,8 +253,43 @@ fn add_tab_entry(app: &AppHandle, url: String, title: String, favicon: String) -
         zoom: 1.0,
         find: None,
         visit: None,
-    });
-    id
+        cross: Crossing::default(),
+    }
+}
+
+/// A hidden blank web tab kept ready for the next new window (native::install_popups).
+/// An extension's `tabs.create` blocks creating any webview until its window exists, so
+/// that window has to exist beforehand. It isn't in the tab list until it's handed over.
+fn prepare_spare(app: &AppHandle) {
+    let id = {
+        let state = app.state::<TabsState>();
+        let mut tabs = state.lock().unwrap();
+        tabs.next_id += 1;
+        format!("tab-{}", tabs.next_id)
+    };
+    let blank: Url = "about:blank".parse().expect("valid URL");
+    if let Err(e) = create_webview(app, &id, WebviewUrl::External(blank), None) {
+        eprintln!("[tabs] could not prepare a spare tab: {e}");
+        return;
+    }
+    if let Some(wv) = app.get_webview(&id) {
+        let _ = wv.hide();
+        native::keep_spare(&wv, app.clone());
+    }
+}
+
+/// The spare became a page's new window: list it as a tab and show it.
+fn adopt_spare(app: &AppHandle, id: &str) {
+    {
+        let state = app.state::<TabsState>();
+        let mut tabs = state.lock().unwrap();
+        let blank = "about:blank".to_string();
+        let tab = tab_info(id.to_string(), blank, String::new(), String::new());
+        tabs.list.push(tab);
+    }
+    activate(app, id);
+    // WebView2 resizes a webview when it becomes a page's new window.
+    layout(app);
 }
 
 /// Background tabs load right away but stay hidden, and focus stays where it was.
@@ -301,11 +366,11 @@ fn create_webview(
 ) -> Result<(), String> {
     let window = app.get_window("main").ok_or("main window not found")?;
 
+    // Internal pages (newtab.html, history.html, …) run in the UI's data folder, where
+    // extensions are off; websites in the tabs' folder, where they're on. See `cross`.
+    let internal = matches!(target, WebviewUrl::App(_));
     let mut builder = WebviewBuilder::new(id, target)
         .background_color(page_background(app))
-        .initialization_script(COSMETIC_JS)
-        // Tauri's file-drop handler swallows HTML5 drag-and-drop on web pages.
-        .disable_drag_drop_handler()
         // Ctrl+wheel, Ctrl+/-/0 and pinch. Off by default in wry (and stays off for the UI webview).
         .zoom_hotkeys_enabled(true)
         .initialization_script(LINKS_JS)
@@ -322,8 +387,18 @@ fn create_webview(
             update_tab(app, webview.label(), |t| t.title = title.clone());
             record_title(app, webview.label(), &title);
         });
-    if let Some(environment) = environment {
-        builder = builder.with_environment(environment);
+    if internal {
+        builder = builder.data_directory(ui_data_dir(app)?);
+    } else {
+        builder = builder
+            .browser_extensions_enabled(true)
+            .initialization_script(COSMETIC_JS)
+            // Tauri's file-drop handler swallows HTML5 drag-and-drop on web pages.
+            .disable_drag_drop_handler();
+        // All web tabs share one environment, so the spare can become any page's new window.
+        if let Some(environment) = environment.or_else(native::shared_environment) {
+            builder = builder.with_environment(environment);
+        }
     }
 
     let (pos, size) = content_bounds(&window);
@@ -333,20 +408,156 @@ fn create_webview(
 
     #[cfg(windows)]
     {
+        native::install_crossing(&webview, app.clone(), internal);
+        native::focus_closes_ext_popup(&webview, app.clone());
         native::install_shortcuts(&webview, app.clone());
-        native::install_source_tracking(&webview, app.clone());
-        native::install_adblock(&webview, app.clone());
-        native::install_cosmetic(&webview);
         native::install_background_links(&webview, app.clone());
-        native::install_favicon(&webview, app.clone());
         native::install_loading(&webview, app.clone());
-        native::install_popups(&webview, app.clone());
-        native::install_network(&webview, app.clone());
         native::install_history(&webview, app.clone());
         native::install_zoom(&webview, app.clone());
         native::install_find(&webview, app.clone());
+        if !internal {
+            native::share_environment(&webview, app.clone());
+            native::install_extensions(&webview, app.clone());
+            native::install_source_tracking(&webview, app.clone());
+            native::install_adblock(&webview, app.clone());
+            native::install_cosmetic(&webview);
+            native::install_favicon(&webview, app.clone());
+            native::install_popups(&webview, app.clone());
+            native::install_network(&webview, app.clone());
+        }
     }
     Ok(())
+}
+
+/// WebView2 data folder of the browser's own pages: the UI webviews and internal pages
+/// in tabs. Extensions are off there, so they can't read these pages or their calls to Rust.
+fn ui_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map(|d| d.join("UIWebView"))
+        .map_err(|e| e.to_string())
+}
+
+/// Moves a tab over the line between internal pages and websites by replacing its webview
+/// with one of the other kind, under the same label. `back`/`forward` stand in for the
+/// history that stays behind in the closed webview.
+fn cross(app: &AppHandle, id: &str, url: String, back: Option<String>, forward: Option<String>) {
+    let Some(target) = tab_target(&url) else {
+        return;
+    };
+    {
+        let state = app.state::<TabsState>();
+        let mut tabs = state.lock().unwrap();
+        let Some(tab) = tabs.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        tab.url = url.clone();
+        tab.find = None;
+        tab.visit = None;
+        tab.cross = Crossing {
+            back_to: back,
+            forward_to: forward,
+            fresh: true,
+            ..Crossing::default()
+        };
+        tab.refresh_history();
+    }
+    if let Some(wv) = app.get_webview(id) {
+        let _ = wv.close();
+    }
+    native::spare_settled(app, id);
+    if let Err(e) = create_webview(app, id, target, None) {
+        eprintln!("[tabs] could not open {url}: {e}");
+    }
+    if active_id(app).as_deref() == Some(id) {
+        activate(app, id);
+    } else {
+        if let Some(wv) = app.get_webview(id) {
+            let _ = wv.hide();
+        }
+        emit_tabs(app);
+    }
+}
+
+/// A page in the tab asked for an address on the other side of the line (see native::install_crossing).
+fn cross_to(app: &AppHandle, id: &str, url: String) {
+    let here = {
+        let state = app.state::<TabsState>();
+        let tabs = state.lock().unwrap();
+        let here = tabs.list.iter().find(|t| t.id == id).map(|t| t.url.clone());
+        here
+    };
+    cross(app, id, url, here, None);
+}
+
+/// Back or forward over the line, when the tab's webview has no history of its own left
+/// that way. False if there's nothing to cross to.
+fn cross_history(app: &AppHandle, id: &str, back: bool) -> bool {
+    let jump = {
+        let state = app.state::<TabsState>();
+        let tabs = state.lock().unwrap();
+        let Some(tab) = tabs.list.iter().find(|t| t.id == id) else {
+            return false;
+        };
+        let c = &tab.cross;
+        let (own, other) = if back {
+            (c.can_go_back, &c.back_to)
+        } else {
+            (c.can_go_forward, &c.forward_to)
+        };
+        if own {
+            None
+        } else {
+            other.clone().map(|to| (to, tab.url.clone()))
+        }
+    };
+    let Some((to, here)) = jump else {
+        return false;
+    };
+    if back {
+        cross(app, id, to, None, Some(here));
+    } else {
+        cross(app, id, to, Some(here), None);
+    }
+    true
+}
+
+/// A new page loads in a tab's webview: what was ahead over the line is gone, except on
+/// the first load of a webview `cross` just made.
+fn new_document(app: &AppHandle, id: &str) {
+    let changed = {
+        let state = app.state::<TabsState>();
+        let mut tabs = state.lock().unwrap();
+        let Some(tab) = tabs.list.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if tab.cross.fresh {
+            tab.cross.fresh = false;
+            false
+        } else if tab.cross.forward_to.take().is_some() {
+            tab.refresh_history();
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        emit_tabs(app);
+    }
+}
+
+fn step_history(app: &AppHandle, back: bool) -> Result<(), String> {
+    let id = active_id(app).ok_or("no active tab")?;
+    if cross_history(app, &id, back) {
+        return Ok(());
+    }
+    let js = if back {
+        "history.back()"
+    } else {
+        "history.forward()"
+    };
+    run_js(app, js)
 }
 
 fn activate(app: &AppHandle, id: &str) {
@@ -418,6 +629,7 @@ fn close_tab_inner(app: &AppHandle, id: &str) {
     if let Some(wv) = app.get_webview(id) {
         let _ = wv.close();
     }
+    native::spare_settled(app, id);
     if empty {
         let _ = app.save_window_state(StateFlags::all());
         app.exit(0);
@@ -598,6 +810,8 @@ enum Shortcut {
     FocusAddress,
     Find,
     History,
+    Back,
+    Forward,
 }
 
 fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
@@ -618,6 +832,12 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
         Shortcut::History => {
             let _ = open_internal_tab(app, "history");
         }
+        Shortcut::Back => {
+            let _ = step_history(app, true);
+        }
+        Shortcut::Forward => {
+            let _ = step_history(app, false);
+        }
     }
 }
 
@@ -630,7 +850,10 @@ fn resolve_input(input: &str, search_url: &str) -> Option<Url> {
     }
 
     if let Ok(url) = Url::parse(input) {
-        if matches!(url.scheme(), "http" | "https" | "file" | "about") {
+        if matches!(
+            url.scheme(),
+            "http" | "https" | "file" | "about" | "chrome-extension"
+        ) {
             return Some(url);
         }
     }
@@ -698,14 +921,15 @@ fn navigate_inner(app: &AppHandle, input: &str) -> Result<(), String> {
     active_tab(app)?.navigate(url).map_err(|e| e.to_string())
 }
 
+// Async: crossing creates a webview, which must not happen on the IPC request's turn.
 #[tauri::command]
-fn go_back(app: AppHandle) -> Result<(), String> {
-    run_js(&app, "history.back()")
+async fn go_back(app: AppHandle) -> Result<(), String> {
+    step_history(&app, true)
 }
 
 #[tauri::command]
-fn go_forward(app: AppHandle) -> Result<(), String> {
-    run_js(&app, "history.forward()")
+async fn go_forward(app: AppHandle) -> Result<(), String> {
+    step_history(&app, false)
 }
 
 #[tauri::command]
@@ -722,6 +946,124 @@ fn stop(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn reset_zoom(app: AppHandle) -> Result<(), String> {
     active_tab(&app)?.set_zoom(1.0).map_err(|e| e.to_string())
+}
+
+// ---------- Extensions ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtensionInfo {
+    #[serde(flatten)]
+    extension: extensions::Extension,
+    /// Data URL, about 32 px.
+    icon: Option<String>,
+    /// Has a toolbar popup.
+    popup: bool,
+}
+
+#[tauri::command]
+fn extensions_list(app: AppHandle) -> Vec<ExtensionInfo> {
+    let store = app.state::<extensions::ExtensionStore>();
+    let mut list: Vec<_> = store
+        .list()
+        .into_iter()
+        .map(|extension| ExtensionInfo {
+            icon: store.icon(&extension.id, 32),
+            popup: store.popup(&extension.id).is_some(),
+            extension,
+        })
+        .collect();
+    list.sort_by_key(|e| e.extension.name.to_lowercase());
+    list
+}
+
+/// Installs (or updates) an extension from a Chrome Web Store link or ID.
+#[tauri::command]
+async fn extension_install(app: AppHandle, input: String) -> Result<extensions::Extension, String> {
+    let id = extensions::parse_store_input(&input)
+        .ok_or("Paste a Chrome Web Store link or an extension ID.")?;
+    tauri::async_runtime::spawn_blocking(move || install_from_store(&app, &id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Downloads extension `id` from the store, unpacks it and loads it. Blocks: not on the
+/// main thread. Loading over an installed one keeps its data (sign-ins, settings).
+fn install_from_store(app: &AppHandle, id: &str) -> Result<extensions::Extension, String> {
+    let crx = extensions::download(id)?;
+    let store = app.state::<extensions::ExtensionStore>();
+    let installed = store.install_crx(id, &crx);
+    // Loaded from its folder either way: the new version, or after a failure the old
+    // one, which install_crx leaves in place.
+    let enabled = store
+        .list()
+        .iter()
+        .find(|e| e.id == id)
+        .is_none_or(|e| e.enabled);
+    #[cfg(windows)]
+    if store.folder(id).exists() {
+        let folder = store.folder(id);
+        wait_native(|done| native::extension_load(app, folder, enabled, done))?;
+    }
+    let _ = app.emit("extensions-changed", ());
+    installed
+}
+
+#[tauri::command]
+async fn extension_remove(app: AppHandle, id: String) -> Result<(), String> {
+    #[cfg(windows)]
+    wait_native(|done| native::extension_unload(&app, id.clone(), done))?;
+    app.state::<extensions::ExtensionStore>().remove(&id);
+    let _ = app.emit("extensions-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn extension_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+    app.state::<extensions::ExtensionStore>()
+        .set_enabled(&id, enabled)?;
+    #[cfg(windows)]
+    wait_native(|done| native::extension_set_enabled(&app, id.clone(), enabled, done))?;
+    let _ = app.emit("extensions-changed", ());
+    Ok(())
+}
+
+/// Waits for a WebView2 extension change, which finishes on the main thread. Only from
+/// async commands, which run elsewhere.
+#[cfg(windows)]
+/// Updates installed extensions that have a new version in the store, once a day at most.
+/// A failed check is tried again at the next start.
+fn update_extensions(app: &AppHandle) {
+    let store = app.state::<extensions::ExtensionStore>();
+    if !store.update_check_due() {
+        return;
+    }
+    let mut checked = true;
+    for extension in store.list() {
+        match extensions::update_available(&extension.id, &extension.version) {
+            Ok(false) => {}
+            Ok(true) => match install_from_store(app, &extension.id) {
+                Ok(new) => eprintln!("[ext] updated {} to {}", new.name, new.version),
+                Err(e) => eprintln!("[ext] could not update {}: {e}", extension.name),
+            },
+            Err(e) => {
+                eprintln!("[ext] {}: {e}", extension.name);
+                checked = false;
+            }
+        }
+    }
+    if checked {
+        store.checked_for_updates();
+    }
+}
+
+fn wait_native(start: impl FnOnce(native::Done)) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    start(Box::new(move |r| {
+        let _ = tx.send(r);
+    }));
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .map_err(|_| "WebView2 didn't answer".to_string())?
 }
 
 // ---------- History ----------
@@ -778,6 +1120,185 @@ const SUGGESTIONS: usize = 4;
 /// Whether the suggestion list is showing, so it's only raised when it appears.
 #[derive(Default)]
 struct SuggestShown(std::sync::atomic::AtomicBool);
+
+// ---------- Extension popup ----------
+
+/// The webview showing an extension's toolbar popup, under its button.
+const EXT_POPUP: &str = "extpopup";
+/// Chrome's limits for popups.
+const POPUP_MIN: f64 = 25.0;
+const POPUP_MAX: (f64, f64) = (800.0, 600.0);
+
+#[derive(Default)]
+struct ExtPopupState {
+    /// Extension and generation of the open popup. The generation tells a measuring loop
+    /// that its popup was replaced.
+    open: Option<(String, u64)>,
+    generation: u64,
+    /// The last popup closed and when: a click on its button that closed it by taking the
+    /// focus shouldn't open it again.
+    closed: Option<(String, std::time::Instant)>,
+}
+
+#[derive(Default)]
+struct ExtPopup(Mutex<ExtPopupState>);
+
+/// Opens extension `id`'s popup with its right edge at `right` (the button's, in the UI's
+/// CSS pixels), or leaves it closed if that click is what just closed it.
+#[tauri::command]
+async fn extension_popup(app: AppHandle, id: String, right: f64) -> Result<(), String> {
+    let page = app
+        .state::<extensions::ExtensionStore>()
+        .popup(&id)
+        .ok_or("this extension has no popup")?;
+    {
+        let state = app.state::<ExtPopup>();
+        let mut popup = state.0.lock().unwrap();
+        let toggled = matches!(&popup.closed, Some((closed, at))
+            if *closed == id && at.elapsed() < std::time::Duration::from_millis(300));
+        popup.closed = None;
+        if toggled {
+            return Ok(());
+        }
+    }
+    let (app_main, done) = (app.clone(), std::sync::mpsc::channel());
+    let _ = app.run_on_main_thread(move || {
+        close_ext_popup(&app_main, false);
+        let _ = done.0.send(());
+    });
+    let _ = done.1.recv();
+
+    let url = Url::parse(&format!("chrome-extension://{id}/{page}")).map_err(|e| e.to_string())?;
+    let window = app.get_window("main").ok_or("main window not found")?;
+    let mut builder = WebviewBuilder::new(EXT_POPUP, WebviewUrl::External(url))
+        .background_color(page_background(&app))
+        .browser_extensions_enabled(true)
+        .disable_drag_drop_handler();
+    #[cfg(windows)]
+    if let Some(environment) = native::shared_environment() {
+        builder = builder.with_environment(environment);
+    }
+    let (pos, size) = (
+        LogicalPosition::new(right - POPUP_MIN, UI_HEIGHT),
+        LogicalSize::new(POPUP_MIN, POPUP_MIN),
+    );
+    let popup = window
+        .add_child(builder, pos, size)
+        .map_err(|e| e.to_string())?;
+    // Shown once it has been measured.
+    let _ = popup.hide();
+    let (loaded_tx, loaded) = std::sync::mpsc::channel();
+    #[cfg(windows)]
+    native::measure_when_loaded(&popup, move |size| {
+        let _ = loaded_tx.send(size);
+    });
+
+    let generation = {
+        let state = app.state::<ExtPopup>();
+        let mut popup = state.0.lock().unwrap();
+        popup.generation += 1;
+        popup.open = Some((id, popup.generation));
+        popup.generation
+    };
+    #[cfg(windows)]
+    {
+        native::share_environment(&popup, app.clone());
+        native::install_extensions(&popup, app.clone());
+        // Its tabs.create, like "Sign in" or "Settings", opens a tab.
+        native::install_popups(&popup, app.clone());
+        native::install_ext_popup(&popup, app.clone());
+    }
+    std::thread::spawn(move || fit_ext_popup(app, generation, right, loaded));
+    Ok(())
+}
+
+/// Sizes the popup to its page while it's open, like Chrome: laid out in a small viewport,
+/// its content's width and height are what it wants. Shown and focused after the first fit.
+fn fit_ext_popup(
+    app: AppHandle,
+    generation: u64,
+    right: f64,
+    loaded: std::sync::mpsc::Receiver<Option<(f64, f64)>>,
+) {
+    let current = |app: &AppHandle| {
+        let state = app.state::<ExtPopup>();
+        let popup = state.0.lock().unwrap();
+        matches!(&popup.open, Some((_, g)) if *g == generation)
+    };
+    let mut fitted: Option<(f64, f64)> = None;
+    // The first size from the page as loaded, then whatever it grows to.
+    let mut next = loaded
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .ok()
+        .flatten();
+    loop {
+        if !current(&app) {
+            return;
+        }
+        let Some(popup) = app.get_webview(EXT_POPUP) else {
+            return;
+        };
+        let measured = match next.take() {
+            Some(size) => Some(size),
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let (tx, rx) = std::sync::mpsc::channel();
+                #[cfg(windows)]
+                native::measure_page(&popup, move |size| {
+                    let _ = tx.send(size);
+                });
+                rx.recv_timeout(std::time::Duration::from_secs(2))
+                    .ok()
+                    .flatten()
+            }
+        };
+        let Some((width, height)) = measured else {
+            continue;
+        };
+        let size = (
+            width.clamp(POPUP_MIN, POPUP_MAX.0),
+            height.clamp(POPUP_MIN, POPUP_MAX.1),
+        );
+        if fitted == Some(size) || !current(&app) {
+            continue;
+        }
+        let x = (right - size.0).max(0.0);
+        let _ = popup.set_position(LogicalPosition::new(x, UI_HEIGHT));
+        let _ = popup.set_size(LogicalSize::new(size.0, size.1));
+        if fitted.is_none() {
+            let _ = popup.show();
+            #[cfg(windows)]
+            native::raise(&popup);
+            let _ = popup.set_focus();
+        }
+        fitted = Some(size);
+    }
+}
+
+/// Closes the extension popup, if one is open. `refocus` gives the page the focus back,
+/// for when the popup had it (Esc, window.close()) rather than lost it to a click.
+fn close_ext_popup(app: &AppHandle, refocus: bool) {
+    let closed = {
+        let state = app.state::<ExtPopup>();
+        let mut popup = state.0.lock().unwrap();
+        let closed = popup.open.take();
+        if let Some((id, _)) = &closed {
+            popup.closed = Some((id.clone(), std::time::Instant::now()));
+        }
+        closed
+    };
+    if closed.is_none() {
+        return;
+    }
+    if let Some(popup) = app.get_webview(EXT_POPUP) {
+        let _ = popup.close();
+    }
+    if refocus {
+        if let Some(active) = active_id(app).and_then(|id| app.get_webview(&id)) {
+            let _ = active.set_focus();
+        }
+    }
+}
 
 const SUGGEST_ROW: f64 = 36.0;
 const SUGGEST_PADDING: f64 = 8.0;
@@ -1117,6 +1638,7 @@ pub fn run() {
         .manage(PendingUpdate::default())
         .manage(FindShown::default())
         .manage(SuggestShown::default())
+        .manage(ExtPopup::default())
         .invoke_handler(tauri::generate_handler![
             get_tabs,
             new_tab,
@@ -1129,6 +1651,10 @@ pub fn run() {
             reload,
             stop,
             reset_zoom,
+            extensions_list,
+            extension_install,
+            extension_remove,
+            extension_set_enabled,
             find_start,
             find_next,
             find_previous,
@@ -1140,6 +1666,7 @@ pub fn run() {
             suggest_search,
             suggest_show,
             suggest_hide,
+            extension_popup,
             suggest_pick,
             get_settings,
             set_settings,
@@ -1158,6 +1685,8 @@ pub fn run() {
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
             app.manage(SessionStore::new(data_dir.join("session.json")));
             app.manage(zoom::ZoomStore::load(data_dir.join("zoom.json")));
+            let extensions_dir = data_dir.join("extensions");
+            app.manage(extensions::ExtensionStore::load(extensions_dir));
             let history = history::History::open(&data_dir.join("history.db"));
             history.prune(app.state::<SettingsStore>().get().history_days);
             app.manage(history);
@@ -1183,19 +1712,28 @@ pub fn run() {
                 .visible(false)
                 .build()?;
 
+            // The browser's own webviews get a WebView2 data folder of their own, with
+            // extensions off: extensions are per data folder, and they must not run in
+            // the tab bar or see its calls to Rust. Tabs keep the default folder.
+            let ui_data = ui_data_dir(&handle)?;
+
             let ui = window.add_child(
-                WebviewBuilder::new("ui", WebviewUrl::App(Default::default())),
+                WebviewBuilder::new("ui", WebviewUrl::App(Default::default()))
+                    .data_directory(ui_data.clone()),
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(w, UI_HEIGHT),
             )?;
 
             #[cfg(windows)]
             native::install_shortcuts(&ui, handle.clone());
+            #[cfg(windows)]
+            native::focus_closes_ext_popup(&ui, handle.clone());
 
             // Find box over the page's top-right corner, hidden until a tab opens a search.
             let (find_pos, find_size) = find_bounds(&window);
             let find = window.add_child(
                 WebviewBuilder::new("find", WebviewUrl::App("find.html".into()))
+                    .data_directory(ui_data.clone())
                     .background_color(page_background(&handle)),
                 find_pos,
                 find_size,
@@ -1203,10 +1741,13 @@ pub fn run() {
             let _ = find.hide();
             #[cfg(windows)]
             native::install_shortcuts(&find, handle.clone());
+            #[cfg(windows)]
+            native::focus_closes_ext_popup(&find, handle.clone());
 
             // Address bar suggestions, placed and sized by suggest_show.
             let suggest = window.add_child(
                 WebviewBuilder::new("suggest", WebviewUrl::App("suggest.html".into()))
+                    .data_directory(ui_data)
                     .background_color(page_background(&handle)),
                 LogicalPosition::new(0.0, UI_HEIGHT),
                 LogicalSize::new(400.0, 100.0),
@@ -1214,15 +1755,30 @@ pub fn run() {
             let _ = suggest.hide();
             #[cfg(windows)]
             native::install_shortcuts(&suggest, handle.clone());
+            #[cfg(windows)]
+            native::focus_closes_ext_popup(&suggest, handle.clone());
 
             restore_session(&handle)?;
 
             tauri::async_runtime::spawn(check_for_update(handle.clone()));
+            let updates = handle.clone();
+            std::thread::spawn(move || {
+                // After the start, when the first web tab has loaded the extensions.
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                update_extensions(&updates);
+            });
 
             let layout_handle = handle.clone();
             window.on_window_event(move |event| {
-                if let WindowEvent::Resized(_) = event {
-                    layout(&layout_handle);
+                match event {
+                    WindowEvent::Resized(_) => layout(&layout_handle),
+                    // Another app took the focus. (Also sent when one of our own webviews
+                    // takes it, which leaves the window in front.)
+                    #[cfg(windows)]
+                    WindowEvent::Focused(false) if !native::in_front(&layout_handle) => {
+                        close_ext_popup(&layout_handle, false)
+                    }
+                    _ => {}
                 }
             });
 
@@ -1243,4 +1799,23 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SEARCH: &str = "https://duckduckgo.com/?q=";
+
+    #[test]
+    fn resolve_input_opens_extension_pages() {
+        let page = "chrome-extension://ghmbeldphafepmbegfdlkpapadhbakde/popup.html";
+        assert_eq!(resolve_input(page, SEARCH).unwrap().as_str(), page);
+    }
+
+    #[test]
+    fn resolve_input_does_not_open_other_schemes() {
+        let url = resolve_input("javascript:alert(1)", SEARCH).unwrap();
+        assert_ne!(url.scheme(), "javascript");
+    }
 }

@@ -37,6 +37,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
 .nav-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 6px; color: var(--fg-muted); }
 .nav-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
 .nav-btn:disabled { opacity: 0.4; }
+.ext-btn img { width: 16px; height: 16px; }
+.ext-btn span { font-size: 12px; font-weight: 600; }
 .address {
   flex: 1; height: 30px; margin-left: 4px; padding: 0 12px;
   border: 1px solid transparent; border-radius: 15px; outline: none;

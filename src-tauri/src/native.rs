@@ -1,13 +1,17 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Emitter, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, DOMContentLoadedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
-    FindStartCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    FindStartCompletedHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProfileAddBrowserExtensionCompletedHandler,
+    ProfileGetBrowserExtensionsCompletedHandler, SourceChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WebResourceResponseReceivedEventHandler, WindowCloseRequestedEventHandler,
     ZoomFactorChangedEventHandler, take_pwstr,
@@ -16,13 +20,14 @@ use windows::Win32::System::Com::IStream;
 use windows::core::{HSTRING, Interface, PWSTR, w};
 
 use crate::{
-    Shortcut, activate, blocker, close_tab_inner, handle_shortcut, network, open_from_page,
-    open_popup_tab, update_tab, zoom,
+    Shortcut, activate, adopt_spare, blocker, close_tab_inner, handle_shortcut, network,
+    open_from_page, open_popup_tab, prepare_spare, update_tab, zoom,
 };
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetKeyState(vk: i32) -> i16;
+    fn GetForegroundWindow() -> windows::Win32::Foundation::HWND;
     fn SetWindowPos(
         hwnd: windows::Win32::Foundation::HWND,
         after: windows::Win32::Foundation::HWND,
@@ -37,6 +42,36 @@ unsafe extern "system" {
 const VK_TAB: u32 = 0x09;
 const VK_SHIFT: i32 = 0x10;
 const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_LEFT: u32 = 0x25;
+const VK_RIGHT: u32 = 0x27;
+const VK_ESCAPE: u32 = 0x1B;
+
+/// An extension's popup shortcut (after the browser's own, which win): the UI opens the
+/// popup under its button (`extension-shortcut`).
+unsafe fn extension_shortcut(
+    app: &AppHandle,
+    args: &ICoreWebView2AcceleratorKeyPressedEventArgs,
+    key: u32,
+) -> windows::core::Result<()> {
+    let keys = crate::extensions::Keys {
+        ctrl: unsafe { GetKeyState(VK_CONTROL) } < 0,
+        alt: unsafe { GetKeyState(VK_MENU) } < 0,
+        shift: unsafe { GetKeyState(VK_SHIFT) } < 0,
+        key,
+    };
+    if !keys.ctrl && !keys.alt {
+        return Ok(());
+    }
+    if let Some(id) = app
+        .state::<crate::extensions::ExtensionStore>()
+        .shortcut(keys)
+    {
+        unsafe { args.SetHandled(true)? };
+        let _ = app.emit_to("ui", "extension-shortcut", id);
+    }
+    Ok(())
+}
 
 pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
     let _ = webview.with_webview(move |wv| unsafe {
@@ -47,12 +82,36 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
 
             let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
             args.KeyEventKind(&mut kind)?;
-            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN || GetKeyState(VK_CONTROL) >= 0 {
+            let mut key = 0u32;
+            args.VirtualKey(&mut key)?;
+
+            // Alt+Left/Right go through step_history, so they cross between internal
+            // pages and websites like the toolbar buttons.
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                && GetKeyState(VK_MENU) < 0
+                && (key == VK_LEFT || key == VK_RIGHT)
+            {
+                args.SetHandled(true)?;
+                let shortcut = if key == VK_LEFT {
+                    Shortcut::Back
+                } else {
+                    Shortcut::Forward
+                };
+                let app = app.clone();
+                std::thread::spawn(move || handle_shortcut(&app, shortcut));
                 return Ok(());
             }
 
-            let mut key = 0u32;
-            args.VirtualKey(&mut key)?;
+            let down = kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN;
+            if !down {
+                return Ok(());
+            }
+            // The browser's own shortcuts are Ctrl and Ctrl+Shift ones; with Alt only
+            // extensions' apply.
+            if GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0 {
+                return extension_shortcut(&app, &args, key);
+            }
             let shift = GetKeyState(VK_SHIFT) < 0;
 
             let shortcut = match key {
@@ -64,7 +123,7 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
                 0x48 => Shortcut::History,
                 VK_TAB if shift => Shortcut::PrevTab,
                 VK_TAB => Shortcut::NextTab,
-                _ => return Ok(()),
+                _ => return extension_shortcut(&app, &args, key),
             };
 
             args.SetHandled(true)?;
@@ -240,11 +299,16 @@ pub fn install_cosmetic(webview: &Webview) {
 #[derive(serde::Deserialize)]
 struct OpenRequest {
     kind: String,
+    #[serde(default)]
     url: String,
+    /// "browser-history": the mouse's back (true) or forward button.
+    #[serde(default)]
+    back: bool,
 }
 
 /// Messages from links.js: Ctrl+click and middle-click open a background tab.
 pub fn install_background_links(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
     let _ = webview.with_webview(move |wv| unsafe {
         let Ok(core) = wv.controller().CoreWebView2() else {
             return;
@@ -262,6 +326,13 @@ pub fn install_background_links(webview: &Webview, app: AppHandle) {
             let Ok(msg) = serde_json::from_str::<OpenRequest>(&take_pwstr(raw)) else {
                 return Ok(());
             };
+            if msg.kind == "browser-history" {
+                // WebView2 handles the button within the webview; this only crosses
+                // when its own history has run out. A thread: crossing makes a webview.
+                let (handle, id) = (app.clone(), id.clone());
+                std::thread::spawn(move || crate::cross_history(&handle, &id, msg.back));
+                return Ok(());
+            }
             if msg.kind != "browser-open-background" {
                 return Ok(());
             }
@@ -366,6 +437,239 @@ impl<T> OnMainThread<T> {
     }
 }
 
+// ---------- Extension popup ----------
+
+/// Closes the extension popup on window.close() or Esc.
+pub fn install_ext_popup(webview: &Webview, app: AppHandle) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let controller = wv.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        // All queued: closing a webview inside its own event isn't safe.
+        let close = move |app: &AppHandle, refocus: bool| {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || crate::close_ext_popup(&handle, refocus));
+        };
+
+        let handle = app.clone();
+        let window_close = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            close(&handle, true);
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core.add_WindowCloseRequested(&window_close, &mut token);
+
+        let keys = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+            args.KeyEventKind(&mut kind)?;
+            let mut key = 0u32;
+            args.VirtualKey(&mut key)?;
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && key == VK_ESCAPE {
+                args.SetHandled(true)?;
+                close(&app, true);
+            }
+            Ok(())
+        }));
+        let _ = controller.add_AcceleratorKeyPressed(&keys, &mut token);
+    });
+}
+
+/// Whether the browser's window is the one in front.
+pub fn in_front(app: &AppHandle) -> bool {
+    let Some(hwnd) = app.get_window("main").and_then(|w| w.hwnd().ok()) else {
+        return false;
+    };
+    unsafe { GetForegroundWindow() }.0 == hwnd.0
+}
+
+/// A click anywhere else in the browser closes the extension popup: installed on every
+/// other webview. (The popup's own LostFocus can't be used: it fires as soon as the popup
+/// is focused, without any of our webviews taking the focus.)
+pub fn focus_closes_ext_popup(webview: &Webview, app: AppHandle) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let got = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            // Queued: closing a webview inside a WebView2 event isn't safe.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || crate::close_ext_popup(&handle, false));
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = wv.controller().add_GotFocus(&got, &mut token);
+    });
+}
+
+/// Called once with a measured page size, from wherever measuring ends.
+type Measured = Arc<Mutex<Option<Box<dyn FnOnce(Option<(f64, f64)>) + Send>>>>;
+
+fn measured(done: impl FnOnce(Option<(f64, f64)>) + Send + 'static) -> Measured {
+    Arc::new(Mutex::new(Some(Box::new(done))))
+}
+
+fn finish(done: &Measured, size: Option<(f64, f64)>) {
+    if let Some(done) = done.lock().unwrap().take() {
+        done(size);
+    }
+}
+
+/// The width and height (CSS pixels) the page's content takes.
+unsafe fn measure_core(core: &ICoreWebView2, done: Measured) {
+    const SCRIPT: &str = r#"(() => {
+        const d = document.documentElement, b = document.body;
+        return [Math.max(d.scrollWidth, b ? b.scrollWidth : 0),
+                Math.max(d.scrollHeight, b ? b.scrollHeight : 0)];
+    })()"#;
+    let failed = done.clone();
+    let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_, json| {
+        let size = serde_json::from_str::<Option<(f64, f64)>>(&json)
+            .ok()
+            .flatten();
+        finish(&done, size);
+        Ok(())
+    }));
+    if unsafe { core.ExecuteScript(&HSTRING::from(SCRIPT), &handler) }.is_err() {
+        finish(&failed, None);
+    }
+}
+
+/// The page's content size now.
+pub fn measure_page(webview: &Webview, done: impl FnOnce(Option<(f64, f64)>) + Send + 'static) {
+    let done = measured(done);
+    let failed = done.clone();
+    let queued = webview.with_webview(move |wv| unsafe {
+        match wv.controller().CoreWebView2() {
+            Ok(core) => measure_core(&core, done),
+            Err(_) => finish(&done, None),
+        }
+    });
+    if queued.is_err() {
+        finish(&failed, None);
+    }
+}
+
+/// The page's content size as soon as its HTML and styles are in (DOMContentLoaded),
+/// before its scripts adapt it to the window. Some popups (Proton Pass) size themselves to
+/// whatever window they get, so measuring later only gives back the window's own size.
+pub fn measure_when_loaded(
+    webview: &Webview,
+    done: impl FnOnce(Option<(f64, f64)>) + Send + 'static,
+) {
+    let done = measured(done);
+    let failed = done.clone();
+    let queued = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return finish(&done, None);
+        };
+        let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+            return finish(&done, None);
+        };
+        let handler = DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
+            if let Some(sender) = sender {
+                measure_core(&sender, done.clone());
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core2.add_DOMContentLoaded(&handler, &mut token);
+    });
+    if queued.is_err() {
+        finish(&failed, None);
+    }
+}
+
+// ---------- Spare tab for new windows ----------
+
+/// The environment every web tab is created with, so the spare fits any page's new window.
+static SHARED_ENV: Mutex<Option<OnMainThread<ICoreWebView2Environment>>> = Mutex::new(None);
+
+/// A spare that was handed over and may still be holding its request open: its label.
+static ADOPTED: Mutex<Option<String>> = Mutex::new(None);
+
+thread_local! {
+    /// The ready spare: its label and its CoreWebView2. Main thread only.
+    static SPARE: std::cell::RefCell<Option<(String, ICoreWebView2)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub fn shared_environment() -> Option<ICoreWebView2Environment> {
+    SHARED_ENV.lock().unwrap().as_ref().map(|e| e.0.clone())
+}
+
+/// The first web tab's environment becomes the shared one, and the first spare is made from it.
+pub fn share_environment(webview: &Webview, app: AppHandle) {
+    if SHARED_ENV.lock().unwrap().is_some() {
+        return;
+    }
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(env) = core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()) else {
+            return;
+        };
+        {
+            let mut shared = SHARED_ENV.lock().unwrap();
+            if shared.is_some() {
+                return;
+            }
+            *shared = Some(OnMainThread(env));
+        }
+        std::thread::spawn(move || prepare_spare(&app));
+    });
+}
+
+/// Keeps a freshly made spare ready to be handed over.
+pub fn keep_spare(webview: &Webview, app: AppHandle) {
+    let label = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        // Once handed over, its first loaded page means the request that took it is done.
+        let mine = label.clone();
+        let handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            spare_settled(&app, &mine);
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core.add_NavigationCompleted(&handler, &mut token);
+        SPARE.with(|s| *s.borrow_mut() = Some((label, core)));
+    });
+}
+
+/// Gives the ready spare to a new-window request. None if there's none or WebView2 refuses it.
+unsafe fn hand_over_spare(args: &ICoreWebView2NewWindowRequestedEventArgs) -> Option<String> {
+    let (label, core) = SPARE.with(|s| s.borrow_mut().take())?;
+    match unsafe { args.SetNewWindow(&core) } {
+        Ok(()) => {
+            *ADOPTED.lock().unwrap() = Some(label.clone());
+            Some(label)
+        }
+        Err(e) => {
+            eprintln!("[tabs] spare refused: {e}");
+            SPARE.with(|s| *s.borrow_mut() = Some((label, core)));
+            None
+        }
+    }
+}
+
+/// The handed-over spare `id` loaded its first page, or went away: make the next one. Not
+/// earlier, because creating a webview while its request is open never finishes.
+pub fn spare_settled(app: &AppHandle, id: &str) {
+    {
+        let mut adopted = ADOPTED.lock().unwrap();
+        if adopted.as_deref() != Some(id) {
+            return;
+        }
+        *adopted = None;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || prepare_spare(&handle));
+}
+
 /// window.open and target=_blank open a tab that stays linked to the page that opened
 /// it, so login popups can report back and close themselves.
 pub fn install_popups(webview: &Webview, app: AppHandle) {
@@ -387,11 +691,24 @@ pub fn install_popups(webview: &Webview, app: AppHandle) {
             let Ok(url) = tauri::Url::parse(&take_pwstr(uri)) else {
                 return Ok(());
             };
-            let linkable =
-                matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank";
+            let linkable = matches!(url.scheme(), "http" | "https" | "chrome-extension")
+                || url.as_str() == "about:blank";
             if !linkable {
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || open_from_page(&handle, url, false));
+                return Ok(());
+            }
+
+            // The spare made in advance takes the window at once. Extensions need this: their
+            // tabs.create blocks creating any webview until the window exists.
+            if let Some(label) = hand_over_spare(&args) {
+                let (handle, opener) = (app.clone(), opener.clone());
+                let _ = app.run_on_main_thread(move || {
+                    adopt_spare(&handle, &label);
+                    if let Some(tab) = handle.get_webview(&label) {
+                        install_window_close(&tab, handle.clone(), opener);
+                    }
+                });
                 return Ok(());
             }
 
@@ -494,8 +811,9 @@ pub fn install_history(webview: &Webview, app: AppHandle) {
             sender.CanGoBack(&mut back)?;
             sender.CanGoForward(&mut forward)?;
             update_tab(&app, &id, |t| {
-                t.can_go_back = back.as_bool();
-                t.can_go_forward = forward.as_bool();
+                t.cross.can_go_back = back.as_bool();
+                t.cross.can_go_forward = forward.as_bool();
+                t.refresh_history();
             });
             Ok(())
         }));
@@ -705,4 +1023,275 @@ pub fn raise(webview: &Webview) {
             );
         }
     });
+}
+
+/// Internal pages and websites live in different webviews (see crate::cross). A navigation
+/// over that line is cancelled here and done again in a webview of the other kind.
+pub fn install_crossing(webview: &Webview, app: AppHandle, internal: bool) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            let target = take_pwstr(uri);
+            let page = crate::internal_page(&target);
+
+            if page.is_some() != internal {
+                args.SetCancel(true)?;
+                let url = match page {
+                    Some(page) => format!("browser://{page}"),
+                    None => target,
+                };
+                // Off this handler: closing and creating webviews inside a WebView2 event
+                // deadlocks, and so does creating one on the main thread right after a close.
+                let (handle, id) = (app.clone(), id.clone());
+                std::thread::spawn(move || crate::cross_to(&handle, &id, url));
+                return Ok(());
+            }
+
+            if let Ok(args) = args.cast::<ICoreWebView2NavigationStartingEventArgs3>() {
+                let mut kind = COREWEBVIEW2_NAVIGATION_KIND::default();
+                args.NavigationKind(&mut kind)?;
+                if kind == COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT {
+                    crate::new_document(&app, &id);
+                }
+            }
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&handler, &mut token);
+    });
+}
+
+// ---------- Extensions ----------
+
+thread_local! {
+    /// The tabs' WebView2 profile, picked up from the first web tab. Main thread only.
+    static PROFILE: std::cell::RefCell<Option<ICoreWebView2Profile7>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Called back with the result of an extension change.
+pub type Done = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+type Installed = Vec<(String, bool, ICoreWebView2BrowserExtension)>;
+
+/// The first web tab brings the tabs' profile: the installed extensions (extensions.rs)
+/// are loaded into it, and later changes go straight to it.
+pub fn install_extensions(webview: &Webview, app: AppHandle) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        if PROFILE.with(|p| p.borrow().is_some()) {
+            return;
+        }
+        let profile = match wv
+            .controller()
+            .CoreWebView2()
+            .and_then(|c| c.cast::<ICoreWebView2_13>())
+            .and_then(|c| c.Profile())
+            .and_then(|p| p.cast::<ICoreWebView2Profile7>())
+        {
+            Ok(profile) => profile,
+            Err(e) => return eprintln!("[ext] no extension support: {e}"),
+        };
+        PROFILE.with(|p| *p.borrow_mut() = Some(profile.clone()));
+
+        let store = app.state::<crate::extensions::ExtensionStore>();
+        let wanted: Vec<_> = store
+            .list()
+            .into_iter()
+            .map(|e| (store.folder(&e.id), e))
+            .collect();
+        let added = profile.clone();
+        with_installed(&profile, move |installed| {
+            let installed = match installed {
+                Ok(installed) => installed,
+                Err(e) => return eprintln!("[ext] {e}"),
+            };
+            for (folder, ext) in wanted {
+                let log = |what: &'static str, id: String| -> Done {
+                    Box::new(move |r| {
+                        if let Err(e) = r {
+                            eprintln!("[ext] could not {what} {id}: {e}");
+                        }
+                    })
+                };
+                match installed.iter().find(|(id, ..)| *id == ext.id) {
+                    None => add_extension(&added, &folder, ext.enabled, log("load", ext.id)),
+                    Some((_, on, handle)) if *on != ext.enabled => {
+                        set_extension_enabled(handle, ext.enabled, log("switch", ext.id))
+                    }
+                    Some(_) => {}
+                }
+            }
+        });
+    });
+}
+
+/// Loads an extension into the tabs' profile. Adding one that's already there loads it again
+/// from `folder` and keeps its data (sign-ins, settings); removing it first would delete them.
+/// Without a web tab yet, install_extensions loads it with the first one.
+pub fn extension_load(app: &AppHandle, folder: std::path::PathBuf, enabled: bool, done: Done) {
+    let _ = app.run_on_main_thread(move || unsafe {
+        match PROFILE.with(|p| p.borrow().clone()) {
+            Some(profile) => add_extension(&profile, &folder, enabled, done),
+            None => done(Ok(())),
+        }
+    });
+}
+
+/// Takes an extension out of the tabs' profile, if it's loaded.
+pub fn extension_unload(app: &AppHandle, id: String, done: Done) {
+    with_loaded(app, id, done, |ext, done| unsafe {
+        remove_extension(ext, done)
+    });
+}
+
+pub fn extension_set_enabled(app: &AppHandle, id: String, enabled: bool, done: Done) {
+    with_loaded(app, id, done, move |ext, done| unsafe {
+        set_extension_enabled(ext, enabled, done)
+    });
+}
+
+/// Runs `f` on the loaded extension with this ID; Ok if there's none (or no profile yet).
+fn with_loaded(
+    app: &AppHandle,
+    id: String,
+    done: Done,
+    f: impl FnOnce(&ICoreWebView2BrowserExtension, Done) + Send + 'static,
+) {
+    let _ = app.run_on_main_thread(move || unsafe {
+        let Some(profile) = PROFILE.with(|p| p.borrow().clone()) else {
+            return done(Ok(()));
+        };
+        with_installed(&profile, move |installed| match installed {
+            Ok(list) => match list.iter().find(|(i, ..)| *i == id) {
+                Some((_, _, ext)) => f(ext, done),
+                None => done(Ok(())),
+            },
+            Err(e) => done(Err(e)),
+        });
+    });
+}
+
+/// Calls `f` once with the profile's extensions: ID, whether it's on, and the handle.
+unsafe fn with_installed(
+    profile: &ICoreWebView2Profile7,
+    f: impl FnOnce(Result<Installed, String>) + 'static,
+) {
+    let f = std::rc::Rc::new(std::cell::RefCell::new(Some(f)));
+    let callback = f.clone();
+    let handler =
+        ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |result, list| {
+            let installed = match (result, list) {
+                (Ok(()), Some(list)) => {
+                    unsafe { read_extensions(&list) }.map_err(|e| e.to_string())
+                }
+                (r, _) => Err(format!("could not list extensions: {r:?}")),
+            };
+            if let Some(f) = callback.borrow_mut().take() {
+                f(installed);
+            }
+            Ok(())
+        }));
+    if let Err(e) = unsafe { profile.GetBrowserExtensions(&handler) } {
+        if let Some(f) = f.borrow_mut().take() {
+            f(Err(format!("could not list extensions: {e}")));
+        }
+    }
+}
+
+unsafe fn read_extensions(
+    list: &ICoreWebView2BrowserExtensionList,
+) -> windows::core::Result<Installed> {
+    let mut count = 0;
+    unsafe { list.Count(&mut count)? };
+    let mut out = Vec::new();
+    for i in 0..count {
+        let ext = unsafe { list.GetValueAtIndex(i)? };
+        let mut id = PWSTR::null();
+        let mut enabled = windows::core::BOOL::default();
+        unsafe {
+            ext.Id(&mut id)?;
+            ext.IsEnabled(&mut enabled)?;
+        }
+        out.push((take_pwstr(id), enabled.as_bool(), ext));
+    }
+    Ok(out)
+}
+
+unsafe fn add_extension(
+    profile: &ICoreWebView2Profile7,
+    folder: &std::path::Path,
+    enabled: bool,
+    done: Done,
+) {
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Some(done)));
+    let callback = done.clone();
+    let handler =
+        ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, ext| {
+            let Some(done) = callback.borrow_mut().take() else {
+                return Ok(());
+            };
+            match (result, ext) {
+                (Ok(()), Some(ext)) if !enabled => unsafe {
+                    set_extension_enabled(&ext, false, done)
+                },
+                (Ok(()), _) => done(Ok(())),
+                (Err(e), _) => done(Err(e.to_string())),
+            }
+            Ok(())
+        }));
+    let path = HSTRING::from(folder);
+    if let Err(e) = unsafe { profile.AddBrowserExtension(&path, &handler) } {
+        if let Some(done) = done.borrow_mut().take() {
+            done(Err(e.to_string()));
+        }
+    }
+}
+
+unsafe fn remove_extension(
+    ext: &ICoreWebView2BrowserExtension,
+    done: impl FnOnce(Result<(), String>) + 'static,
+) {
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Some(done)));
+    let callback = done.clone();
+    let handler = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |result| {
+        if let Some(done) = callback.borrow_mut().take() {
+            done(result.map_err(|e| e.to_string()));
+        }
+        Ok(())
+    }));
+    if let Err(e) = unsafe { ext.Remove(&handler) } {
+        if let Some(done) = done.borrow_mut().take() {
+            done(Err(e.to_string()));
+        }
+    }
+}
+
+unsafe fn set_extension_enabled(
+    ext: &ICoreWebView2BrowserExtension,
+    enabled: bool,
+    done: impl FnOnce(Result<(), String>) + 'static,
+) {
+    let done = std::rc::Rc::new(std::cell::RefCell::new(Some(done)));
+    let callback = done.clone();
+    let handler = BrowserExtensionEnableCompletedHandler::create(Box::new(move |result| {
+        if let Some(done) = callback.borrow_mut().take() {
+            done(result.map_err(|e| e.to_string()));
+        }
+        Ok(())
+    }));
+    if let Err(e) = unsafe { ext.Enable(enabled, &handler) } {
+        if let Some(done) = done.borrow_mut().take() {
+            done(Err(e.to_string()));
+        }
+    }
 }

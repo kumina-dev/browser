@@ -2,6 +2,7 @@ import "../theme.css";
 import "./settings.css";
 import { useEffect, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { useSettings, type Settings } from "../theme";
 
@@ -36,6 +37,7 @@ const TABS = [
   { id: "general", label: "General" },
   { id: "appearance", label: "Appearance" },
   { id: "history", label: "History" },
+  { id: "extensions", label: "Extensions" },
   { id: "adblock", label: "Ad blocking" },
   { id: "about", label: "About" },
 ] as const;
@@ -43,6 +45,13 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 type SectionProps = { settings: Settings; update: (patch: Partial<Settings>) => void };
 type FilterStatus = { lists: number; updatedAt: number | null };
+type ExtensionInfo = {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  icon: string | null;
+};
 type UpdateState =
   | { kind: "idle" }
   | { kind: "checking" }
@@ -214,6 +223,122 @@ function History({ settings, update }: SectionProps) {
   );
 }
 
+function Extensions() {
+  const [list, setList] = useState<ExtensionInfo[]>([]);
+  const [input, setInput] = useState("");
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Removing deletes the extension's data too (sign-ins), so it takes a second click.
+  const [confirm, setConfirm] = useState<string | null>(null);
+
+  const load = () => invoke<ExtensionInfo[]>("extensions_list").then(setList).catch(console.error);
+
+  useEffect(() => {
+    load();
+    const unlisten = listen("extensions-changed", load);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!confirm) return;
+    const timer = setTimeout(() => setConfirm(null), 3000);
+    return () => clearTimeout(timer);
+  }, [confirm]);
+
+  const install = (e: Event) => {
+    e.preventDefault();
+    if (!input.trim() || installing) return;
+    setInstalling(true);
+    setError(null);
+    invoke("extension_install", { input })
+      .then(() => setInput(""))
+      .catch((e) => setError(String(e)))
+      .finally(() => setInstalling(false));
+  };
+
+  const remove = (id: string) => {
+    if (confirm !== id) return setConfirm(id);
+    setConfirm(null);
+    setError(null);
+    invoke("extension_remove", { id }).catch((e) => setError(String(e)));
+  };
+
+  const toggle = (ext: ExtensionInfo) => {
+    setError(null);
+    invoke("extension_set_enabled", { id: ext.id, enabled: !ext.enabled }).catch((e) => {
+      setError(String(e));
+      load();
+    });
+  };
+
+  return (
+    <>
+      <section>
+        <h2>Add an extension</h2>
+        <p class="hint">
+          Paste its Chrome Web Store link, for example your password manager's. Extensions run in
+          web pages, never in the browser's own pages.
+        </p>
+        <form class="options" onSubmit={install}>
+          <input
+            class="text"
+            type="text"
+            placeholder="https://chromewebstore.google.com/detail/…"
+            spellcheck={false}
+            value={input}
+            disabled={installing}
+            onInput={(e) => setInput(e.currentTarget.value)}
+          />
+          <button class="option" type="submit" disabled={installing || !input.trim()}>
+            {installing ? "Adding…" : "Add"}
+          </button>
+        </form>
+        {error && <p class="error">{error}</p>}
+      </section>
+
+      <section>
+        <h2>Installed</h2>
+        {list.length === 0 ? (
+          <p class="hint">No extensions yet.</p>
+        ) : (
+          <ul class="extensions">
+            {list.map((ext) => (
+              <li key={ext.id} class="extension">
+                {ext.icon ? (
+                  <img class="ext-icon" src={ext.icon} alt="" />
+                ) : (
+                  <span class="ext-icon placeholder">{ext.name.slice(0, 1)}</span>
+                )}
+                <div class="ext-text">
+                  <div class="ext-name" title={ext.name}>
+                    {ext.name}
+                  </div>
+                  <p class="hint">Version {ext.version}</p>
+                </div>
+                <button
+                  class={`option ${confirm === ext.id ? "danger" : ""}`}
+                  onClick={() => remove(ext.id)}
+                >
+                  {confirm === ext.id ? "Remove with its data?" : "Remove"}
+                </button>
+                <button
+                  role="switch"
+                  aria-checked={ext.enabled}
+                  aria-label={`${ext.name} on`}
+                  class={`switch ${ext.enabled ? "on" : ""}`}
+                  onClick={() => toggle(ext)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </>
+  );
+}
+
 function AdBlocking({ settings, update }: SectionProps) {
   const [status, setStatus] = useState<FilterStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -358,6 +483,7 @@ export function SettingsPage() {
       {tab === "general" && <General settings={settings} update={update} />}
       {tab === "appearance" && <Appearance settings={settings} update={update} />}
       {tab === "history" && <History settings={settings} update={update} />}
+      {tab === "extensions" && <Extensions />}
       {tab === "adblock" && <AdBlocking settings={settings} update={update} />}
       {tab === "about" && <About />}
     </main>
