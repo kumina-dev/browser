@@ -16,6 +16,7 @@ export type TabState = {
   network: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  zoom: number;
 };
 type Snapshot = { tabs: TabState[]; activeId: string | null };
 
@@ -63,6 +64,7 @@ export default function App() {
         network={active?.network ?? false}
         canGoBack={active?.canGoBack ?? false}
         canGoForward={active?.canGoForward ?? false}
+        zoom={active?.zoom ?? 1}
         focusTick={focusTick}
         update={update}
       />

@@ -53,6 +53,12 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
   border-radius: 50%; background: var(--accent);
   opacity: 0; transition: opacity 400ms; pointer-events: none;
 }
+.address.zoomed { padding-right: 74px; }
+.zoom-badge {
+  position: absolute; right: 26px; top: 50%; height: 20px; margin-top: -10px; padding: 0 6px;
+  border-radius: 10px; font-size: 11px; color: var(--fg-muted); font-variant-numeric: tabular-nums;
+}
+.zoom-badge:hover { background: var(--bg-hover); color: var(--fg); }
 .net-dot.on { opacity: 1; transition-duration: 100ms; animation: pulse 1s ease-in-out infinite; }
 
 .tab-icon { width: 16px; height: 16px; flex-shrink: 0; }

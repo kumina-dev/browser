@@ -37,7 +37,6 @@ function NewTab() {
       <form class="search" onSubmit={submit}>
         <input
           type="text"
-          autofocus
           placeholder="Search or enter address"
           spellcheck={false}
           value={text}

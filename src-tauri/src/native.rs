@@ -1,26 +1,37 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Webview};
+use tauri::{AppHandle, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler, HistoryChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, WebResourceResponseReceivedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler,
+    FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
+    FindStartCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WebResourceResponseReceivedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler, take_pwstr,
 };
 use windows::Win32::System::Com::IStream;
-use windows::core::{Interface, PWSTR, w};
+use windows::core::{HSTRING, Interface, PWSTR, w};
 
 use crate::{
     Shortcut, activate, blocker, close_tab_inner, handle_shortcut, network, open_from_page,
-    open_popup_tab, update_tab,
+    open_popup_tab, update_tab, zoom,
 };
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetKeyState(vk: i32) -> i16;
+    fn SetWindowPos(
+        hwnd: windows::Win32::Foundation::HWND,
+        after: windows::Win32::Foundation::HWND,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
 }
 
 const VK_TAB: u32 = 0x09;
@@ -49,6 +60,7 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
                 0x54 => Shortcut::NewTab,
                 0x57 => Shortcut::CloseTab,
                 0x4C => Shortcut::FocusAddress,
+                0x46 => Shortcut::Find,
                 VK_TAB if shift => Shortcut::PrevTab,
                 VK_TAB => Shortcut::NextTab,
                 _ => return Ok(()),
@@ -317,14 +329,18 @@ pub fn install_loading(webview: &Webview, app: AppHandle) {
             Ok(())
         }));
 
-        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
-            let Some(args) = args else {
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
                 return Ok(());
             };
             let mut nav = 0;
             args.NavigationId(&mut nav)?;
             if nav == current.load(Ordering::Relaxed) {
                 update_tab(&app, &id, |t| t.loading = false);
+                // A new page: search it again if the tab's find box is open.
+                if let Some(term) = crate::find_term(&app, &id) {
+                    let _ = start_find(&sender, &term);
+                }
             }
             Ok(())
         }));
@@ -483,5 +499,207 @@ pub fn install_history(webview: &Webview, app: AppHandle) {
 
         let mut token = Default::default();
         let _ = core.add_HistoryChanged(&handler, &mut token);
+    });
+}
+
+fn set_zoom(controller: &ICoreWebView2Controller, level: f64) -> windows::core::Result<()> {
+    let mut current = 1.0;
+    unsafe {
+        controller.ZoomFactor(&mut current)?;
+        if (current - level).abs() > 0.001 {
+            controller.SetZoomFactor(level)?;
+        }
+    }
+    Ok(())
+}
+
+/// Per-site zoom: a tab that moves to another host gets that host's saved level; a zoom
+/// change is saved for the tab's host and applied to the host's other open tabs.
+pub fn install_zoom(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let controller = wv.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+
+        let last_host: Arc<Mutex<Option<String>>> = Default::default();
+        let (src_app, src_id, src_controller) = (app.clone(), id.clone(), controller.clone());
+        let source = SourceChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let mut src = PWSTR::null();
+            sender.Source(&mut src)?;
+            let host = zoom::host(&take_pwstr(src));
+            {
+                let mut last = last_host.lock().unwrap();
+                if *last == host {
+                    return Ok(());
+                }
+                *last = host.clone();
+            }
+            let level = host.map_or(1.0, |h| src_app.state::<zoom::ZoomStore>().get(&h));
+            set_zoom(&src_controller, level)?;
+            update_tab(&src_app, &src_id, |t| t.zoom = level);
+            Ok(())
+        }));
+
+        let page = core.clone();
+        let changed = ZoomFactorChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let mut level = 1.0;
+            sender.ZoomFactor(&mut level)?;
+            update_tab(&app, &id, |t| t.zoom = level);
+
+            let mut src = PWSTR::null();
+            page.Source(&mut src)?;
+            let Some(host) = zoom::host(&take_pwstr(src)) else {
+                return Ok(());
+            };
+            // Unchanged means this tab is following a level set elsewhere: don't spread it again.
+            if app.state::<zoom::ZoomStore>().set(&host, level) {
+                spread_zoom(&app, &id, &host, level);
+            }
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_SourceChanged(&source, &mut token);
+        let _ = controller.add_ZoomFactorChanged(&changed, &mut token);
+    });
+}
+
+/// Applies a host's new zoom level to its other open tabs.
+fn spread_zoom(app: &AppHandle, from: &str, host: &str, level: f64) {
+    let ids: Vec<String> = {
+        let state = app.state::<crate::TabsState>();
+        let tabs = state.lock().unwrap();
+        tabs.list
+            .iter()
+            .filter(|t| t.id != from && zoom::host(&t.url).as_deref() == Some(host))
+            .map(|t| t.id.clone())
+            .collect()
+    };
+    for id in ids {
+        if let Some(webview) = app.get_webview(&id) {
+            let _ = webview.with_webview(move |wv| {
+                let _ = set_zoom(&wv.controller(), level);
+            });
+        }
+    }
+}
+
+// ---------- Find in page ----------
+
+fn tab_find(core: &ICoreWebView2) -> windows::core::Result<ICoreWebView2Find> {
+    unsafe { core.cast::<ICoreWebView2_28>()?.Find() }
+}
+
+/// Starts (or replaces) the tab's find session. An empty term just clears the highlights.
+fn start_find(core: &ICoreWebView2, term: &str) -> windows::core::Result<()> {
+    let find = tab_find(core)?;
+    unsafe {
+        if term.is_empty() {
+            return find.Stop();
+        }
+        let env = core
+            .cast::<ICoreWebView2_2>()?
+            .Environment()?
+            .cast::<ICoreWebView2Environment15>()?;
+        let options = env.CreateFindOptions()?;
+        options.SetFindTerm(&HSTRING::from(term))?;
+        options.SetSuppressDefaultFindDialog(true)?;
+        options.SetShouldHighlightAllMatches(true)?;
+        let done = FindStartCompletedHandler::create(Box::new(|_| Ok(())));
+        find.Start(&options, &done)
+    }
+}
+
+pub fn find_start(webview: &Webview, term: String) {
+    let _ = webview.with_webview(move |wv| {
+        if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+            let _ = start_find(&core, &term);
+        }
+    });
+}
+
+pub fn find_step(webview: &Webview, forward: bool) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(find) = wv.controller().CoreWebView2().and_then(|c| tab_find(&c)) else {
+            return;
+        };
+        let _ = if forward {
+            find.FindNext()
+        } else {
+            find.FindPrevious()
+        };
+    });
+}
+
+pub fn find_stop(webview: &Webview) {
+    let _ = webview.with_webview(|wv| unsafe {
+        if let Ok(find) = wv.controller().CoreWebView2().and_then(|c| tab_find(&c)) {
+            let _ = find.Stop();
+        }
+    });
+}
+
+/// Match count and current match go to the tab's find state for the find box.
+pub fn install_find(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(find) = wv.controller().CoreWebView2().and_then(|c| tab_find(&c)) else {
+            return;
+        };
+
+        let report = move |find: &ICoreWebView2Find| -> windows::core::Result<()> {
+            let (mut matches, mut active) = (0, -1);
+            find.MatchCount(&mut matches)?;
+            find.ActiveMatchIndex(&mut active)?;
+            update_tab(&app, &id, |t| {
+                if let Some(state) = &mut t.find {
+                    state.matches = matches;
+                    state.active = active;
+                }
+            });
+            Ok(())
+        };
+        let report_count = report.clone();
+
+        let count = FindMatchCountChangedEventHandler::create(Box::new(move |sender, _| {
+            sender.map_or(Ok(()), |f| report_count(&f))
+        }));
+        let index = FindActiveMatchIndexChangedEventHandler::create(Box::new(move |sender, _| {
+            sender.map_or(Ok(()), |f| report(&f))
+        }));
+
+        let mut token = Default::default();
+        let _ = find.add_MatchCountChanged(&count, &mut token);
+        let _ = find.add_ActiveMatchIndexChanged(&index, &mut token);
+    });
+}
+
+/// Puts a child webview above its siblings (later webviews are created on top).
+pub fn raise(webview: &Webview) {
+    const SWP_NOSIZE: u32 = 0x1;
+    const SWP_NOMOVE: u32 = 0x2;
+    const SWP_NOACTIVATE: u32 = 0x10;
+    let _ = webview.with_webview(|wv| unsafe {
+        let mut hwnd = windows::Win32::Foundation::HWND::default();
+        if wv.controller().ParentWindow(&mut hwnd).is_ok() {
+            // HWND_TOP is a null handle.
+            SetWindowPos(
+                hwnd,
+                Default::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+            );
+        }
     });
 }

@@ -4,6 +4,7 @@ mod native;
 mod network;
 mod session;
 mod settings;
+mod zoom;
 
 use std::sync::Mutex;
 
@@ -17,9 +18,9 @@ use tauri::{
     window::{Color, WindowBuilder},
 };
 use tauri_plugin_opener::OpenerExt;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt, DEFAULT_FILENAME};
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
 const UI_HEIGHT: f64 = 76.0;
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
@@ -40,6 +41,19 @@ struct TabInfo {
     network: bool,
     can_go_back: bool,
     can_go_forward: bool,
+    /// 1.0 = 100 %. Saved per site in zoom.json, not with the session.
+    zoom: f64,
+    /// Open find box for this tab; None when closed.
+    find: Option<FindState>,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindState {
+    term: String,
+    /// As WebView2 reports them; `active` is -1 when there's no current match.
+    matches: i32,
+    active: i32,
 }
 
 #[derive(Clone, Serialize)]
@@ -80,6 +94,7 @@ fn snapshot(app: &AppHandle) -> TabsSnapshot {
 fn emit_tabs(app: &AppHandle) {
     let snap = snapshot(app);
     save_session(app, &snap);
+    sync_find(app, &snap);
     let _ = app.emit_to("ui", "tabs-changed", snap);
 }
 
@@ -162,6 +177,11 @@ fn layout(app: &AppHandle) {
     if let Some(ui) = app.get_webview("ui") {
         let _ = ui.set_size(PhysicalSize::new(size.width, pos.y as u32));
     }
+    if let Some(find) = app.get_webview("find") {
+        let (find_pos, find_size) = find_bounds(&window);
+        let _ = find.set_position(find_pos);
+        let _ = find.set_size(find_size);
+    }
 
     let ids: Vec<String> = {
         let state = app.state::<TabsState>();
@@ -194,6 +214,8 @@ fn add_tab_entry(app: &AppHandle, url: String, title: String, favicon: String) -
         network: false,
         can_go_back: false,
         can_go_forward: false,
+        zoom: 1.0,
+        find: None,
     });
     id
 }
@@ -277,6 +299,8 @@ fn create_webview(
         .initialization_script(COSMETIC_JS)
         // Tauri's file-drop handler swallows HTML5 drag-and-drop on web pages.
         .disable_drag_drop_handler()
+        // Ctrl+wheel, Ctrl+/-/0 and pinch. Off by default in wry (and stays off for the UI webview).
+        .zoom_hotkeys_enabled(true)
         .initialization_script(LINKS_JS)
         .on_page_load(|webview, payload| {
             let raw = payload.url().to_string();
@@ -310,6 +334,8 @@ fn create_webview(
         native::install_popups(&webview, app.clone());
         native::install_network(&webview, app.clone());
         native::install_history(&webview, app.clone());
+        native::install_zoom(&webview, app.clone());
+        native::install_find(&webview, app.clone());
     }
     Ok(())
 }
@@ -459,8 +485,8 @@ fn focus_address(app: &AppHandle) {
 }
 
 fn open_new_tab(app: &AppHandle) -> Result<(), String> {
-    // The new tab page focuses its own search box.
     create_tab(app, WebviewUrl::App("newtab.html".into()), false)?;
+    focus_address(app);
     Ok(())
 }
 
@@ -556,6 +582,7 @@ enum Shortcut {
     NextTab,
     PrevTab,
     FocusAddress,
+    Find,
 }
 
 fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
@@ -572,6 +599,7 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
         Shortcut::NextTab => cycle_tab(app, 1),
         Shortcut::PrevTab => cycle_tab(app, -1),
         Shortcut::FocusAddress => focus_address(app),
+        Shortcut::Find => open_find(app),
     }
 }
 
@@ -662,6 +690,139 @@ fn reload(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn stop(app: AppHandle) -> Result<(), String> {
     run_js(&app, "window.stop()")
+}
+
+/// Back to 100 %. native::install_zoom saves it for the site and applies it to the site's other tabs.
+#[tauri::command]
+fn reset_zoom(app: AppHandle) -> Result<(), String> {
+    active_tab(&app)?.set_zoom(1.0).map_err(|e| e.to_string())
+}
+
+// ---------- Find in page ----------
+
+/// Ctrl+F: opens the active tab's find box (keeping its term if it was open) and asks the
+/// box to take focus.
+fn open_find(app: &AppHandle) {
+    let Some(id) = active_id(app) else {
+        return;
+    };
+    update_tab(app, &id, |t| {
+        t.find.get_or_insert_with(|| FindState {
+            active: -1,
+            ..Default::default()
+        });
+    });
+    if let Some(find) = app.get_webview("find") {
+        let _ = find.set_focus();
+    }
+    let _ = app.emit_to("find", "find-focus", ());
+}
+
+/// Which tab the find box is showing, so it's only shown, hidden or raised on a change.
+#[derive(Default)]
+struct FindShown(Mutex<Option<String>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FindPayload {
+    tab_id: String,
+    #[serde(flatten)]
+    state: FindState,
+}
+
+/// Shows the find box for the active tab's open search, hides it otherwise, and sends
+/// the box that search.
+fn sync_find(app: &AppHandle, snap: &TabsSnapshot) {
+    let Some(find) = app.get_webview("find") else {
+        return;
+    };
+    let payload = snap
+        .active_id
+        .as_ref()
+        .and_then(|a| snap.tabs.iter().find(|t| &t.id == a))
+        .and_then(|t| {
+            t.find.clone().map(|state| FindPayload {
+                tab_id: t.id.clone(),
+                state,
+            })
+        });
+
+    let showing = payload.as_ref().map(|p| p.tab_id.clone());
+    let state = app.state::<FindShown>();
+    let mut shown = state.0.lock().unwrap();
+    if *shown != showing {
+        if showing.is_some() {
+            let _ = find.show();
+            // Tab webviews created later sit above it.
+            native::raise(&find);
+        } else {
+            let _ = find.hide();
+        }
+        *shown = showing;
+    }
+    drop(shown);
+    let _ = app.emit_to("find", "find-state", payload);
+}
+
+const FIND_SIZE: (f64, f64) = (360.0, 44.0);
+const FIND_MARGIN: f64 = 8.0;
+
+/// Top-right corner of the page area.
+fn find_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let (pos, size) = content_bounds(window);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (w, h) = ((FIND_SIZE.0 * scale) as u32, (FIND_SIZE.1 * scale) as u32);
+    let margin = (FIND_MARGIN * scale) as i32;
+    (
+        PhysicalPosition::new(size.width as i32 - w as i32 - margin, pos.y + margin),
+        PhysicalSize::new(w, h),
+    )
+}
+
+/// The term to search again after the tab navigated, if its find box is open.
+fn find_term(app: &AppHandle, id: &str) -> Option<String> {
+    let state = app.state::<TabsState>();
+    let tabs = state.lock().unwrap();
+    let tab = tabs.list.iter().find(|t| t.id == id)?;
+    let term = tab.find.as_ref()?.term.clone();
+    (!term.is_empty()).then_some(term)
+}
+
+#[tauri::command]
+fn find_start(app: AppHandle, term: String) -> Result<(), String> {
+    let webview = active_tab(&app)?;
+    update_tab(&app, webview.label(), |t| {
+        // Counts stay until WebView2 reports the new ones, so the box doesn't flash "0/0".
+        t.find
+            .get_or_insert_with(|| FindState {
+                active: -1,
+                ..Default::default()
+            })
+            .term = term.clone();
+    });
+    native::find_start(&webview, term);
+    Ok(())
+}
+
+#[tauri::command]
+fn find_next(app: AppHandle) -> Result<(), String> {
+    native::find_step(&active_tab(&app)?, true);
+    Ok(())
+}
+
+#[tauri::command]
+fn find_previous(app: AppHandle) -> Result<(), String> {
+    native::find_step(&active_tab(&app)?, false);
+    Ok(())
+}
+
+/// Esc or ×: clears the highlights, forgets the search and gives focus back to the page.
+#[tauri::command]
+fn find_close(app: AppHandle) -> Result<(), String> {
+    let webview = active_tab(&app)?;
+    native::find_stop(&webview);
+    update_tab(&app, webview.label(), |t| t.find = None);
+    webview.set_focus().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -773,6 +934,7 @@ pub fn run() {
         )
         .manage(TabsState::default())
         .manage(PendingUpdate::default())
+        .manage(FindShown::default())
         .invoke_handler(tauri::generate_handler![
             get_tabs,
             new_tab,
@@ -784,6 +946,11 @@ pub fn run() {
             go_forward,
             reload,
             stop,
+            reset_zoom,
+            find_start,
+            find_next,
+            find_previous,
+            find_close,
             get_settings,
             set_settings,
             open_settings,
@@ -800,6 +967,7 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
             app.manage(SessionStore::new(data_dir.join("session.json")));
+            app.manage(zoom::ZoomStore::load(data_dir.join("zoom.json")));
             blocker::set_enabled(app.state::<SettingsStore>().get().adblock);
 
             // Filter lists load in the background; the engine itself lives on the main thread.
@@ -830,6 +998,18 @@ pub fn run() {
 
             #[cfg(windows)]
             native::install_shortcuts(&ui, handle.clone());
+
+            // Find box over the page's top-right corner, hidden until a tab opens a search.
+            let (find_pos, find_size) = find_bounds(&window);
+            let find = window.add_child(
+                WebviewBuilder::new("find", WebviewUrl::App("find.html".into()))
+                    .background_color(page_background(&handle)),
+                find_pos,
+                find_size,
+            )?;
+            let _ = find.hide();
+            #[cfg(windows)]
+            native::install_shortcuts(&find, handle.clone());
 
             restore_session(&handle)?;
 

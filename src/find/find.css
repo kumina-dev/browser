@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; overflow: hidden; user-select: none; }
+
+/* Transparent until the theme is known, so WebView2's background (set from Rust) shows through. */
+html[data-theme] body { background: var(--bg-tab-active); }
+
+.find {
+  height: 100%; display: flex; align-items: center; gap: 4px; padding: 0 6px 0 8px;
+  border: 1px solid var(--bg-hover);
+}
+.find input {
+  flex: 1; min-width: 0; height: 30px; padding: 0 10px;
+  border: 1px solid transparent; border-radius: 6px; outline: none;
+  background: var(--bg-input); color: var(--fg); font: inherit; user-select: text;
+}
+.find input:focus { border-color: var(--accent); }
+.find input.none, .find input.none:focus { border-color: var(--close-hover); }
+.count { min-width: 44px; text-align: right; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.count.none { color: var(--close-hover); }
+.find button {
+  width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px;
+  font: inherit; color: var(--fg-muted); background: none; border: 0;
+}
+.find button:hover { background: var(--bg-hover); color: var(--fg); }

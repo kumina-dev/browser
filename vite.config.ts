@@ -16,6 +16,7 @@ export default defineConfig(() => ({
         main: fileURLToPath(new URL("index.html", import.meta.url)),
         settings: fileURLToPath(new URL("settings.html", import.meta.url)),
         newtab: fileURLToPath(new URL("newtab.html", import.meta.url)),
+        find: fileURLToPath(new URL("find.html", import.meta.url)),
       },
     },
   },

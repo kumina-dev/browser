@@ -7,6 +7,7 @@ type Props = {
   network: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  zoom: number;
   focusTick: number;
   update: string | null;
 };
@@ -20,11 +21,14 @@ export function Toolbar({
   network,
   canGoBack,
   canGoForward,
+  zoom,
   focusTick,
   update,
 }: Props) {
   const shown = url === "browser://newtab" ? "" : url;
   
+  const zoomed = Math.abs(zoom - 1) > 0.001;
+
   const [installing, setInstalling] = useState(false);
   const [text, setText] = useState(shown);
   const [editing, setEditing] = useState(false);
@@ -76,7 +80,7 @@ export function Toolbar({
       <form class="address-form" onSubmit={submit}>
         <input
           ref={inputRef}
-          class="address"
+          class={zoomed ? "address zoomed" : "address"}
           type="text"
           placeholder="Search or enter address"
           spellcheck={false}
@@ -94,6 +98,16 @@ export function Toolbar({
             }
           }}
         />
+        {zoomed && (
+          <button
+            type="button"
+            class="zoom-badge"
+            title="Reset zoom to 100%"
+            onClick={() => call("reset_zoom")}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+        )}
         {/* While a page loads the progress bar already says so. */}
         <span class={network && !loading ? "net-dot on" : "net-dot"} />
       </form>
