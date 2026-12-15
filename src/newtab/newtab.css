@@ -8,3 +8,22 @@ body {
 html[data-theme] body {
   background: var(--bg-tab-active);
 }
+
+#root { height: 100%; }
+
+.newtab {
+  height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding-bottom: 12vh; box-sizing: border-box;
+  user-select: none;
+}
+.clock { font-size: 72px; font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+.greeting { margin-top: 8px; font-size: 18px; color: var(--fg-muted); }
+.search { margin-top: 32px; width: min(560px, 80vw); }
+.search input {
+  box-sizing: border-box; width: 100%; height: 44px; padding: 0 20px;
+  border: 1px solid transparent; border-radius: 22px; outline: none;
+  background: var(--bg-input); color: var(--fg); font: inherit; font-size: 15px;
+  user-select: text;
+}
+.search input:focus { border-color: var(--accent); }

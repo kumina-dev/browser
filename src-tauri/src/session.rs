@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub struct SessionTab {
     pub url: String,
     pub title: String,
+    /// Missing in sessions saved before favicons existed.
+    #[serde(default)]
+    pub favicon: String,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

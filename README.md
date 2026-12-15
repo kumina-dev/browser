@@ -3,6 +3,10 @@
 A lightweight Windows browser with its own UI on top of WebView2.
 
 - Tabs in the title bar, frameless window
+- Tabs with favicons and a clear loading indicator; overflowing tabs scroll
+- Popups and `target=_blank` open as tabs (login popups keep working); Ctrl/middle-click opens a background tab
+- Network activity dot for pages fetching data in the background
+- New tab page with clock and search
 - Built-in ad blocking (EasyList + EasyPrivacy via adblock-rust), network and cosmetic
 - Settings: search engine, theme, accent color
 

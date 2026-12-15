@@ -1,6 +1,7 @@
 mod blocker;
 #[cfg(windows)]
 mod native;
+mod network;
 mod session;
 mod settings;
 
@@ -12,14 +13,17 @@ use settings::{Settings, SettingsStore, engine_urls};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
     Theme, Url, Webview, WebviewUrl, Window, WindowEvent,
-    webview::{PageLoadEvent, WebviewBuilder},
+    webview::WebviewBuilder,
     window::{Color, WindowBuilder},
 };
+use tauri_plugin_opener::OpenerExt;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use tauri_plugin_updater::{Update, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt, DEFAULT_FILENAME};
 
 const UI_HEIGHT: f64 = 76.0;
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
+const LINKS_JS: &str = include_str!("links.js");
 
 // ---------- State ----------
 
@@ -30,6 +34,12 @@ struct TabInfo {
     url: String,
     title: String,
     loading: bool,
+    /// Favicon URL from WebView2; empty until the page reports one.
+    favicon: String,
+    /// Requests still waiting for a response (see network.rs). Not saved.
+    network: bool,
+    can_go_back: bool,
+    can_go_forward: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -85,6 +95,7 @@ fn save_session(app: &AppHandle, snap: &TabsSnapshot) {
         .map(|t| SessionTab {
             url: t.url.clone(),
             title: t.title.clone(),
+            favicon: t.favicon.clone(),
         })
         .collect();
     app.state::<SessionStore>().save(&Session { tabs, active });
@@ -169,7 +180,7 @@ fn layout(app: &AppHandle) {
 // ---------- Tabs ----------
 
 /// Adds a tab to the list without a webview. It gets one on first activation.
-fn add_tab_entry(app: &AppHandle, url: String, title: String) -> String {
+fn add_tab_entry(app: &AppHandle, url: String, title: String, favicon: String) -> String {
     let state = app.state::<TabsState>();
     let mut tabs = state.lock().unwrap();
     tabs.next_id += 1;
@@ -179,47 +190,108 @@ fn add_tab_entry(app: &AppHandle, url: String, title: String) -> String {
         url,
         title,
         loading: false,
+        favicon,
+        network: false,
+        can_go_back: false,
+        can_go_forward: false,
     });
     id
 }
 
-fn create_tab(app: &AppHandle, target: WebviewUrl) -> Result<String, String> {
+/// Background tabs load right away but stay hidden, and focus stays where it was.
+fn create_tab(app: &AppHandle, target: WebviewUrl, background: bool) -> Result<String, String> {
     let initial_url = match &target {
         WebviewUrl::External(u) => u.to_string(),
         WebviewUrl::App(p) => format!("browser://{}", p.with_extension("").display()),
         _ => String::new(),
     };
-    let id = add_tab_entry(app, initial_url, String::new());
+    let id = add_tab_entry(app, initial_url, String::new(), String::new());
 
-    if let Err(e) = create_webview(app, &id, target) {
+    if let Err(e) = create_webview(app, &id, target, None) {
+        let state = app.state::<TabsState>();
+        state.lock().unwrap().list.retain(|t| t.id != id);
+        return Err(e);
+    }
+    if background {
+        if let Some(wv) = app.get_webview(&id) {
+            let _ = wv.hide();
+        }
+        if let Ok(active) = active_tab(app) {
+            let _ = active.set_focus();
+        }
+        emit_tabs(app);
+    } else {
+        activate(app, &id);
+    }
+    Ok(id)
+}
+
+/// A blank foreground tab for a page's window.open / target=_blank. It must not
+/// navigate before native::install_popups hands it to the page: Tauri skips the
+/// initial navigation for about:blank, and `environment` must be the opener's.
+fn open_popup_tab(
+    app: &AppHandle,
+    environment: ICoreWebView2Environment,
+) -> Result<Webview, String> {
+    let blank: Url = "about:blank".parse().expect("valid URL");
+    let id = add_tab_entry(app, blank.to_string(), String::new(), String::new());
+    if let Err(e) = create_webview(app, &id, WebviewUrl::External(blank), Some(environment)) {
         let state = app.state::<TabsState>();
         state.lock().unwrap().list.retain(|t| t.id != id);
         return Err(e);
     }
     activate(app, &id);
-    Ok(id)
+    app.get_webview(&id)
+        .ok_or_else(|| "popup tab not found".to_string())
 }
 
-fn create_webview(app: &AppHandle, id: &str, target: WebviewUrl) -> Result<(), String> {
+/// Links that can't become a linked tab: mailto: and tel: go to the Windows app
+/// for them, web URLs open a plain tab. Anything else is dropped, so pages can't
+/// launch arbitrary protocol handlers without a click.
+fn open_from_page(app: &AppHandle, url: Url, background: bool) {
+    match url.scheme() {
+        "http" | "https" => {
+            if let Err(e) = create_tab(app, WebviewUrl::External(url.clone()), background) {
+                eprintln!("[tabs] could not open {url}: {e}");
+            }
+        }
+        "mailto" | "tel" => {
+            if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
+                eprintln!("[tabs] could not open {url}: {e}");
+            }
+        }
+        _ => {}
+    }
+}
+
+fn create_webview(
+    app: &AppHandle,
+    id: &str,
+    target: WebviewUrl,
+    environment: Option<ICoreWebView2Environment>,
+) -> Result<(), String> {
     let window = app.get_window("main").ok_or("main window not found")?;
 
-    let builder = WebviewBuilder::new(id, target)
+    let mut builder = WebviewBuilder::new(id, target)
         .background_color(page_background(app))
         .initialization_script(COSMETIC_JS)
+        // Tauri's file-drop handler swallows HTML5 drag-and-drop on web pages.
+        .disable_drag_drop_handler()
+        .initialization_script(LINKS_JS)
         .on_page_load(|webview, payload| {
             let raw = payload.url().to_string();
             let url = internal_page(&raw)
                 .map(|page| format!("browser://{page}"))
                 .unwrap_or(raw);
-            let loading = matches!(payload.event(), PageLoadEvent::Started);
-            update_tab(webview.app_handle(), webview.label(), |t| {
-                t.url = url;
-                t.loading = loading;
-            });
+            // `loading` comes from native::install_loading, which fires earlier.
+            update_tab(webview.app_handle(), webview.label(), |t| t.url = url);
         })
         .on_document_title_changed(|webview, title| {
             update_tab(webview.app_handle(), webview.label(), |t| t.title = title);
         });
+    if let Some(environment) = environment {
+        builder = builder.with_environment(environment);
+    }
 
     let (pos, size) = content_bounds(&window);
     let webview = window
@@ -230,8 +302,14 @@ fn create_webview(app: &AppHandle, id: &str, target: WebviewUrl) -> Result<(), S
     {
         native::install_shortcuts(&webview, app.clone());
         native::install_source_tracking(&webview, app.clone());
-        native::install_adblock(&webview);
+        native::install_adblock(&webview, app.clone());
         native::install_cosmetic(&webview);
+        native::install_background_links(&webview, app.clone());
+        native::install_favicon(&webview, app.clone());
+        native::install_loading(&webview, app.clone());
+        native::install_popups(&webview, app.clone());
+        native::install_network(&webview, app.clone());
+        native::install_history(&webview, app.clone());
     }
     Ok(())
 }
@@ -251,7 +329,7 @@ fn activate(app: &AppHandle, id: &str) {
     // Restored tabs get their webview the first time they're shown.
     if app.get_webview(id).is_none() {
         let target = tab_target(&url).unwrap_or(WebviewUrl::App("newtab.html".into()));
-        if let Err(e) = create_webview(app, id, target) {
+        if let Err(e) = create_webview(app, id, target, None) {
             eprintln!("[tabs] could not load {url}: {e}");
         }
     }
@@ -325,7 +403,7 @@ fn reopen_tab(app: &AppHandle) {
         return;
     };
     let target = tab_target(&closed.url).unwrap_or(WebviewUrl::App("newtab.html".into()));
-    match create_tab(app, target) {
+    match create_tab(app, target, false) {
         Ok(id) => move_tab_inner(app, &id, closed.index),
         Err(e) => eprintln!("[tabs] could not reopen {}: {e}", closed.url),
     }
@@ -381,8 +459,8 @@ fn focus_address(app: &AppHandle) {
 }
 
 fn open_new_tab(app: &AppHandle) -> Result<(), String> {
-    create_tab(app, WebviewUrl::App("newtab.html".into()))?;
-    focus_address(app);
+    // The new tab page focuses its own search box.
+    create_tab(app, WebviewUrl::App("newtab.html".into()), false)?;
     Ok(())
 }
 
@@ -420,12 +498,12 @@ fn restore_session(app: &AppHandle) -> Result<(), String> {
         None
     };
     let Some(session) = session else {
-        return create_tab(app, WebviewUrl::App("newtab.html".into())).map(|_| ());
+        return create_tab(app, WebviewUrl::App("newtab.html".into()), false).map(|_| ());
     };
     let ids: Vec<String> = session
         .tabs
         .into_iter()
-        .map(|tab| add_tab_entry(app, tab.url, tab.title))
+        .map(|tab| add_tab_entry(app, tab.url, tab.title, tab.favicon))
         .collect();
     let active = ids.get(session.active).unwrap_or(&ids[0]);
     activate(app, active);
@@ -463,7 +541,7 @@ fn open_settings_tab(app: &AppHandle) -> Result<(), String> {
     match existing {
         Some(id) => activate(app, &id),
         None => {
-            create_tab(app, WebviewUrl::App("settings.html".into()))?;
+            create_tab(app, WebviewUrl::App("settings.html".into()), false)?;
         }
     }
     Ok(())
@@ -686,6 +764,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_window_state::Builder::new()

@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { invoke } from "@tauri-apps/api/core";
 
-type Props = { url: string; loading: boolean; focusTick: number; update: string | null };
+type Props = {
+  url: string;
+  loading: boolean;
+  network: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  focusTick: number;
+  update: string | null;
+};
 
 const call = (cmd: string, args?: Record<string, unknown>) =>
   invoke(cmd, args).catch(console.error);
 
-export function Toolbar({ url, loading, focusTick, update }: Props) {
+export function Toolbar({
+  url,
+  loading,
+  network,
+  canGoBack,
+  canGoForward,
+  focusTick,
+  update,
+}: Props) {
   const shown = url === "browser://newtab" ? "" : url;
   
   const [installing, setInstalling] = useState(false);
@@ -31,16 +47,19 @@ export function Toolbar({ url, loading, focusTick, update }: Props) {
 
   return (
     <div class="toolbar">
-      <button class="nav-btn" onClick={() => call("go_back")} aria-label="Back">
+      {loading && <div class="page-progress" />}
+      <button class="nav-btn" disabled={!canGoBack} onClick={() => call("go_back")} aria-label="Back">
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
           <path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.5" />
         </svg>
       </button>
-      <button class="nav-btn" onClick={() => call("go_forward")} aria-label="Forward">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-          <path d="M5 2l5 5-5 5" stroke="currentColor" stroke-width="1.5" />
-        </svg>
-      </button>
+      {canGoForward && (
+        <button class="nav-btn" onClick={() => call("go_forward")} aria-label="Forward">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <path d="M5 2l5 5-5 5" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+        </button>
+      )}
       {loading ? (
         <button class="nav-btn" onClick={() => call("stop")} aria-label="Stop">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
@@ -75,6 +94,8 @@ export function Toolbar({ url, loading, focusTick, update }: Props) {
             }
           }}
         />
+        {/* While a page loads the progress bar already says so. */}
+        <span class={network && !loading ? "net-dot on" : "net-dot"} />
       </form>
       {update && (
         <button

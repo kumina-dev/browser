@@ -7,7 +7,16 @@ import { useSettings } from "./theme";
 import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
 
-export type TabState = { id: string; url: string; title: string; loading: boolean };
+export type TabState = {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  favicon: string;
+  network: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+};
 type Snapshot = { tabs: TabState[]; activeId: string | null };
 
 function displayUrl(url: string) {
@@ -51,6 +60,9 @@ export default function App() {
       <Toolbar
         url={displayUrl(active?.url ?? "")}
         loading={active?.loading ?? false}
+        network={active?.network ?? false}
+        canGoBack={active?.canGoBack ?? false}
+        canGoForward={active?.canGoForward ?? false}
         focusTick={focusTick}
         update={update}
       />

@@ -19,7 +19,11 @@ cd src-tauri; cargo check  # quick Rust check
 - **Internal pages** are Vite multi-page entries: `index.html` (UI), `settings.html`, `newtab.html`. A new page must be added to `build.rollupOptions.input` in `vite.config.ts`. `internal_page()` maps `tauri.localhost/x.html` and `localhost:1420/x.html` to `browser://x`, which is what `TabInfo.url` stores and the address bar shows.
 - **Settings**: `settings.rs`. Stored as JSON in `%APPDATA%\dev.kumina.browser\settings.json`. The struct uses `#[serde(default)]`, so new fields need a value in `Default` and old files keep loading. `set()` validates values. `set_settings` emits `settings-changed` to every webview; pages pick it up via `useSettings()` in `src/theme.ts`.
 - **Ad blocking**: `blocker.rs` (adblock-rust). The `Engine` is `!Send` and lives in a thread_local on the **main thread** — build `FilterSet` on a worker thread, `install()` via `run_on_main_thread`. Lists live in `%APPDATA%\dev.kumina.browser\filters`. `ENABLED` atomic follows the `adblock` setting.
-- **WebView2 specifics**: `native.rs` (COM via webview2-com): keyboard shortcuts, SPA URL tracking, request interception, cosmetic filtering. Hook new per-tab native behaviour into `create_tab`.
+- **WebView2 specifics**: `native.rs` (COM via webview2-com): keyboard shortcuts, SPA URL tracking, request interception, cosmetic filtering, favicons, loading (`NavigationStarting`/`Completed`), back/forward state, popups. Hook new per-tab native behaviour into `create_webview`. Page-side helpers are init scripts there: `cosmetic.js`, `links.js` (Ctrl/middle-click → background tab).
+- **Never create or close a webview inside a WebView2 event handler** — it deadlocks. Queue it with `run_on_main_thread`; if the event needs the result, take a deferral first (see `install_popups`). COM objects carried across use the `OnMainThread` wrapper.
+- **New windows**: `window.open` / `target=_blank` become a foreground tab linked to its opener (`install_popups` + `open_popup_tab`), so login popups can report back and `window.close()` closes the tab. The tab is created at `about:blank`, which Tauri doesn't navigate, with the opener's environment — WebView2 rejects a webview that already navigated. `mailto:`/`tel:` go to `tauri-plugin-opener`; other schemes are dropped.
+- **Tab webviews** use `disable_drag_drop_handler()`, otherwise Tauri swallows HTML5 drag-and-drop on pages.
+- **Network dot**: `network.rs` counts requests let through by `install_adblock` until their response arrives; unanswered ones expire after 10 s (a sweeper thread). Only busy/idle changes reach the UI (`TabInfo.network`).
 - **Theme**: CSS variables in `src/theme.css`. `page_background()` in `lib.rs` hardcodes `--bg-tab-active` for each theme to avoid a white flash — keep them in sync.
 - **Updater**: `tauri-plugin-updater`, releases published to `kumina-dev/browser-releases`. Window size/position/maximized via `tauri-plugin-window-state` (`skip_initial_state("main")`, restored manually in `setup`; first launch maximizes).
 
@@ -33,7 +37,8 @@ cd src-tauri; cargo check  # quick Rust check
 
 - Working copy uses CRLF line endings. Regexes over repo files need `\r?\n`, not `\n`.
 - `productName` stays `browser` until the browser gets a real name. It's installed on a few machines and changing it can make the NSIS updater install alongside the old version instead of over it.
-- Tab strip is `overflow: hidden`; tabs shrink to 60 px and the rest are clipped. Known limitation, intentionally left for now.
+- Tab strip scrolls horizontally (wheel, hidden scrollbar) with an edge fade where tabs are hidden; tabs shrink to 40 px and go icon-only via a container query. No auto-scroll while dragging a tab to the edge.
+- `TabInfo` fields that shouldn't persist (`loading`, `network`, `can_go_back`, …) stay out of `SessionTab`; new `SessionTab` fields need `#[serde(default)]`.
 - UI text is English.
 
 ## Working agreement

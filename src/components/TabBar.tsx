@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import appIcon from "../../icon.svg";
 import type { TabState } from "../App";
 import { WindowControls } from "./WindowControls";
 
@@ -18,6 +19,33 @@ function tabLabel(tab: TabState) {
   } catch {
     return "New tab";
   }
+}
+
+function Globe() {
+  return (
+    <svg class="tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+      <circle cx="8" cy="8" r="6.5" />
+      <path d="M1.5 8h13M8 1.5c-2 2-2.8 4-2.8 6.5S6 12.5 8 14.5M8 1.5c2 2 2.8 4 2.8 6.5S10 12.5 8 14.5" />
+    </svg>
+  );
+}
+
+/** Keyed by src by the caller, so a new favicon gets a fresh try after an error. */
+function Favicon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <Globe />;
+  return (
+    <img class="tab-icon" src={src} alt="" draggable={false} onError={() => setFailed(true)} />
+  );
+}
+
+function TabIcon({ tab }: { tab: TabState }) {
+  if (tab.loading) return <span class="tab-loading" />;
+  if (tab.url.startsWith("browser://")) {
+    return <img class="tab-icon" src={appIcon} alt="" draggable={false} />;
+  }
+  if (tab.favicon) return <Favicon key={tab.favicon} src={tab.favicon} />;
+  return <Globe />;
 }
 
 type Drag = {
@@ -141,6 +169,37 @@ export function TabBar({ tabs, activeId }: Props) {
     }
   }, [order]);
 
+  // Fade whichever edge still has tabs scrolled out of view.
+  function updateFades() {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const max = strip.scrollWidth - strip.clientWidth;
+    strip.classList.toggle("fade-left", strip.scrollLeft > 1);
+    strip.classList.toggle("fade-right", strip.scrollLeft < max - 1);
+  }
+
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const observer = new ResizeObserver(updateFades);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(updateFades, [tabs.length]);
+
+  useLayoutEffect(() => {
+    const el = stripRef.current?.querySelector<HTMLElement>(".tab.active");
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId]);
+
+  function onWheel(e: WheelEvent) {
+    const strip = stripRef.current;
+    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
+    e.preventDefault();
+    strip.scrollLeft += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+  }
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && drag.current) end(false);
@@ -151,7 +210,7 @@ export function TabBar({ tabs, activeId }: Props) {
   
   return (
     <div class="tabbar" data-tauri-drag-region>
-      <div class="tabs" ref={stripRef}>
+      <div class="tabs" ref={stripRef} onScroll={updateFades} onWheel={onWheel}>
         {tabs.map((tab, i) => (
           <div
             key={tab.id}
@@ -169,7 +228,7 @@ export function TabBar({ tabs, activeId }: Props) {
               if (e.button === 1) call("close_tab", { id: tab.id });
             }}
           >
-            {tab.loading && <span class="tab-loading" />}
+            <TabIcon tab={tab} />
             <span class="tab-title">{tabLabel(tab)}</span>
             <button
               class="tab-close"
@@ -186,10 +245,10 @@ export function TabBar({ tabs, activeId }: Props) {
             </button>
           </div>
         ))}
-        <button class="tab-new" aria-label="New tab" onClick={() => call("new_tab")}>
-          +
-        </button>
       </div>
+      <button class="tab-new" aria-label="New tab" onClick={() => call("new_tab")}>
+        +
+      </button>
       <div class="drag-fill" data-tauri-drag-region />
       <WindowControls />
     </div>

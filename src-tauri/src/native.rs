@@ -1,13 +1,22 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use tauri::{AppHandle, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    AcceleratorKeyPressedEventHandler, FaviconChangedEventHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, WebResourceResponseReceivedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::System::Com::IStream;
 use windows::core::{Interface, PWSTR, w};
 
-use crate::{Shortcut, blocker, handle_shortcut, update_tab};
+use crate::{
+    Shortcut, activate, blocker, close_tab_inner, handle_shortcut, network, open_from_page,
+    open_popup_tab, update_tab,
+};
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -99,8 +108,10 @@ fn request_type(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> Option<&'static str> 
     })
 }
 
-pub fn install_adblock(webview: &Webview) {
-    let _ = webview.with_webview(|wv| unsafe {
+/// Also counts the requests it lets through, for the network activity dot.
+pub fn install_adblock(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
         let Ok(core) = wv.controller().CoreWebView2() else {
             return;
         };
@@ -146,6 +157,8 @@ pub fn install_adblock(webview: &Webview) {
                 let response =
                     env.CreateWebResourceResponse(None::<&IStream>, 403, w!("Blocked"), w!(""))?;
                 args.SetResponse(&response)?;
+            } else {
+                network::started(&app, &id, uri);
             }
             Ok(())
         }));
@@ -207,5 +220,268 @@ pub fn install_cosmetic(webview: &Webview) {
 
         let mut token = Default::default();
         let _ = core.add_WebMessageReceived(&handler, &mut token);
+    });
+}
+
+#[derive(serde::Deserialize)]
+struct OpenRequest {
+    kind: String,
+    url: String,
+}
+
+/// Messages from links.js: Ctrl+click and middle-click open a background tab.
+pub fn install_background_links(webview: &Webview, app: AppHandle) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+
+            let mut raw = PWSTR::null();
+            if args.TryGetWebMessageAsString(&mut raw).is_err() {
+                return Ok(());
+            }
+            let Ok(msg) = serde_json::from_str::<OpenRequest>(&take_pwstr(raw)) else {
+                return Ok(());
+            };
+            if msg.kind != "browser-open-background" {
+                return Ok(());
+            }
+            let Ok(url) = tauri::Url::parse(&msg.url) else {
+                return Ok(());
+            };
+
+            // Queued: creating a webview inside WebView2's own event handler isn't safe.
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || open_from_page(&handle, url, true));
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_WebMessageReceived(&handler, &mut token);
+    });
+}
+
+/// Keeps the tab's favicon URL in step with the page.
+pub fn install_favicon(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(core) = core.cast::<ICoreWebView2_15>() else {
+            return;
+        };
+
+        let handler = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let sender: ICoreWebView2_15 = sender.cast()?;
+            let mut uri = PWSTR::null();
+            sender.FaviconUri(&mut uri)?;
+            let favicon = take_pwstr(uri);
+            update_tab(&app, &id, |t| t.favicon = favicon);
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_FaviconChanged(&handler, &mut token);
+    });
+}
+
+/// Drives the tab's `loading` flag from the moment a navigation starts, not when content arrives.
+pub fn install_loading(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        // A superseded navigation completes after the new one started; only the latest may clear it.
+        let current = Arc::new(AtomicU64::new(0));
+
+        let (start_app, start_id, start_current) = (app.clone(), id.clone(), current.clone());
+        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut nav = 0;
+            args.NavigationId(&mut nav)?;
+            start_current.store(nav, Ordering::Relaxed);
+            update_tab(&start_app, &start_id, |t| t.loading = true);
+            network::reset(&start_app, &start_id);
+            Ok(())
+        }));
+
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut nav = 0;
+            args.NavigationId(&mut nav)?;
+            if nav == current.load(Ordering::Relaxed) {
+                update_tab(&app, &id, |t| t.loading = false);
+            }
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&starting, &mut token);
+        let _ = core.add_NavigationCompleted(&completed, &mut token);
+    });
+}
+
+/// COM objects carried to a later turn of the main thread's event loop. They never
+/// leave the main thread: they're created in a WebView2 event and used from
+/// run_on_main_thread or with_webview, which both run there.
+struct OnMainThread<T>(T);
+unsafe impl<T> Send for OnMainThread<T> {}
+impl<T> OnMainThread<T> {
+    // A method, so closures capture the whole wrapper and not its non-Send field.
+    fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+/// window.open and target=_blank open a tab that stays linked to the page that opened
+/// it, so login popups can report back and close themselves.
+pub fn install_popups(webview: &Webview, app: AppHandle) {
+    let opener = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            // No WebView2 popup window, whatever happens below.
+            args.SetHandled(true)?;
+
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            let Ok(url) = tauri::Url::parse(&take_pwstr(uri)) else {
+                return Ok(());
+            };
+            let linkable =
+                matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank";
+            if !linkable {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || open_from_page(&handle, url, false));
+                return Ok(());
+            }
+
+            // Creating a webview inside WebView2's own event handler deadlocks: hold the
+            // request open with a deferral and finish it on the next turn of the loop.
+            let environment = sender.cast::<ICoreWebView2_2>()?.Environment()?;
+            let deferral = args.GetDeferral()?;
+            let pending = OnMainThread((args.clone(), deferral, environment));
+            let (handle, opener) = (app.clone(), opener.clone());
+            let _ = app.run_on_main_thread(move || {
+                let (args, deferral, environment) = pending.into_inner();
+                let tab = match open_popup_tab(&handle, environment) {
+                    Ok(tab) => tab,
+                    Err(e) => {
+                        eprintln!("[tabs] could not open popup: {e}");
+                        let _ = deferral.Complete();
+                        return;
+                    }
+                };
+                install_window_close(&tab, handle, opener);
+                let pending = OnMainThread((args, deferral));
+                let _ = tab.with_webview(move |wv| {
+                    let (args, deferral) = pending.into_inner();
+                    if let Ok(core) = wv.controller().CoreWebView2() {
+                        let _ = args.SetNewWindow(&core);
+                    }
+                    let _ = deferral.Complete();
+                });
+            });
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_NewWindowRequested(&handler, &mut token);
+    });
+}
+
+/// A popup's window.close() closes its tab and goes back to the tab that opened it.
+fn install_window_close(webview: &Webview, app: AppHandle, opener: String) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            // Queued: closing the webview from inside its own event isn't safe.
+            let (handle, id, opener) = (app.clone(), id.clone(), opener.clone());
+            let _ = app.run_on_main_thread(move || {
+                close_tab_inner(&handle, &id);
+                activate(&handle, &opener);
+            });
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_WindowCloseRequested(&handler, &mut token);
+    });
+}
+
+/// Responses for the network activity dot; requests are counted in install_adblock.
+pub fn install_network(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(core) = core.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+
+        let handler = WebResourceResponseReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            args.Request()?.Uri(&mut uri)?;
+            network::finished(&app, &id, &take_pwstr(uri));
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_WebResourceResponseReceived(&handler, &mut token);
+    });
+}
+
+/// Back/forward availability for the toolbar buttons.
+pub fn install_history(webview: &Webview, app: AppHandle) {
+    let id = webview.label().to_string();
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+
+        let handler = HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let (mut back, mut forward) = (false.into(), false.into());
+            sender.CanGoBack(&mut back)?;
+            sender.CanGoForward(&mut forward)?;
+            update_tab(&app, &id, |t| {
+                t.can_go_back = back.as_bool();
+                t.can_go_forward = forward.as_bool();
+            });
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_HistoryChanged(&handler, &mut token);
     });
 }
