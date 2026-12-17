@@ -78,8 +78,12 @@ fn enabled(page: &str) -> bool {
         && crate::zoom::host(page).is_none_or(|host| !OFF.read().unwrap().contains(&host))
 }
 
+/// Lists download under the reload lock: a server that stops sending mustn't hold it forever.
+static AGENT: LazyLock<ureq::Agent> =
+    LazyLock::new(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build());
+
 fn download(url: &str) -> Option<String> {
-    let response = ureq::get(url).call().ok()?;
+    let response = AGENT.get(url).call().ok()?;
     response.into_string().ok()
 }
 
