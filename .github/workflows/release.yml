@@ -22,6 +22,20 @@ jobs:
             exit 1
           fi
 
+      # Fails before the build if CHANGELOG.md has no section for this version.
+      - name: Release notes
+        id: notes
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          notes=$(node scripts/changelog-section.mjs "$VERSION")
+          {
+            echo "body<<END_OF_NOTES"
+            echo "$notes"
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,7 +59,8 @@ jobs:
           repo: browser-releases
           tagName: v${{ inputs.version }}
           releaseName: Browser v${{ inputs.version }}
-          releaseBody: See https://github.com/kumina-dev/browser for changes.
+          # Also becomes the updater's notes in latest.json.
+          releaseBody: ${{ steps.notes.outputs.body }}
           # The tag is created in browser-releases, which doesn't have this repo's commits.
           releaseCommitish: main
           releaseDraft: false
