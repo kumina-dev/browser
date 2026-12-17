@@ -114,6 +114,22 @@ function General({ settings, update }: SectionProps) {
       </section>
 
       <section>
+        <div class="row">
+          <div>
+            <h2>Bookmarks bar</h2>
+            <p class="hint">Shows your bookmarks under the address bar. Ctrl+D bookmarks a page.</p>
+          </div>
+          <button
+            role="switch"
+            aria-checked={settings.bookmarksBar}
+            aria-label="Bookmarks bar"
+            class={`switch ${settings.bookmarksBar ? "on" : ""}`}
+            onClick={() => update({ bookmarksBar: !settings.bookmarksBar })}
+          />
+        </div>
+      </section>
+
+      <section>
         <h2>On startup</h2>
         <div class="options">
           {STARTUP.map((s) => (

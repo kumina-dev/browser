@@ -29,6 +29,8 @@ pub struct Match {
     pub url: String,
     pub title: String,
     pub favicon: String,
+    /// Set by bookmarks::with_bookmarks; the list draws a star.
+    pub bookmark: bool,
 }
 
 /// `%text%` for LIKE, with LIKE's own wildcards in the text escaped (ESCAPE '\').
@@ -194,6 +196,7 @@ impl History {
                             url: row.get(0)?,
                             title: row.get(1)?,
                             favicon: row.get(2)?,
+                            bookmark: false,
                         })
                     },
                 )?

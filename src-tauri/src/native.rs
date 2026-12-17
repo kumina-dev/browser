@@ -121,6 +121,7 @@ pub fn install_shortcuts(webview: &Webview, app: AppHandle) {
                 0x4C => Shortcut::FocusAddress,
                 0x46 => Shortcut::Find,
                 0x48 => Shortcut::History,
+                0x44 => Shortcut::Bookmark,
                 VK_TAB if shift => Shortcut::PrevTab,
                 VK_TAB => Shortcut::NextTab,
                 _ => return extension_shortcut(&app, &args, key),

@@ -22,3 +22,4 @@ html[data-theme] body { background: var(--bg-tab-active); }
   color: var(--fg-muted);
 }
 .secondary::before { content: "— "; }
+.star { width: 12px; height: 12px; flex-shrink: 0; margin-right: -4px; fill: var(--accent); }

@@ -14,6 +14,8 @@ pub struct Settings {
     pub history_days: u32,
     /// Ask the search engine for address bar suggestions (sends what's typed).
     pub search_suggestions: bool,
+    /// Show the bookmarks bar under the toolbar.
+    pub bookmarks_bar: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             restore_session: true,
             history_days: 90,
             search_suggestions: true,
+            bookmarks_bar: false,
         }
     }
 }
