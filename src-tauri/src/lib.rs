@@ -196,14 +196,28 @@ fn scriptlets_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Worker thread: loads the filter lists and installs them on the main thread, where the
-/// engine lives. Downloads stale lists, or all with `force`; with `only_if_new` nothing is
-/// installed unless a list was downloaded. Returns how many lists failed to download.
-/// One at a time: two would write and read the same list files.
-fn reload_filters(app: &AppHandle, force: bool, only_if_new: bool) -> Result<usize, String> {
-    static RELOADING: Mutex<()> = Mutex::new(());
+/// Held while the filter lists load: two loads would write and read the same files.
+static RELOADING: Mutex<()> = Mutex::new(());
+
+/// Worker thread, at startup: the lists already on disk, without downloading, or None if
+/// there are none yet.
+fn filters_on_disk(app: &AppHandle) -> Option<blocker::Loaded> {
     let _one = RELOADING.lock().unwrap_or_else(|e| e.into_inner());
-    let loaded = blocker::load_filters(filters_dir(app)?, &scriptlets_path(app)?, force);
+    let (dir, scriptlets) = (filters_dir(app).ok()?, scriptlets_path(app).ok()?);
+    let loaded = blocker::load_filters(dir, &scriptlets, blocker::Downloads::None);
+    (loaded.lists > 0).then_some(loaded)
+}
+
+/// Worker thread: loads the filter lists, downloading as `downloads` says, and installs them
+/// on the main thread, where the engine lives. With `only_if_new` nothing is installed
+/// unless a list was downloaded. Returns how many lists failed to download.
+fn reload_filters(
+    app: &AppHandle,
+    downloads: blocker::Downloads,
+    only_if_new: bool,
+) -> Result<usize, String> {
+    let _one = RELOADING.lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = blocker::load_filters(filters_dir(app)?, &scriptlets_path(app)?, downloads);
     if loaded.lists > 0 && !(only_if_new && loaded.downloaded == 0) {
         let (set, scriptlets) = (loaded.set, loaded.scriptlets);
         app.run_on_main_thread(move || blocker::install(set, scriptlets))
@@ -1739,7 +1753,7 @@ fn get_filter_status(app: AppHandle) -> Result<blocker::FilterStatus, String> {
 #[tauri::command]
 async fn update_filters(app: AppHandle) -> Result<blocker::FilterStatus, String> {
     let worker = app.clone();
-    let failed = tauri::async_runtime::spawn_blocking(move || reload_filters(&worker, true, false))
+    let failed = tauri::async_runtime::spawn_blocking(move || reload_filters(&worker, blocker::Downloads::All, false))
         .await
         .map_err(|e| e.to_string())??;
     if failed > 0 {
@@ -1878,13 +1892,24 @@ pub fn run() {
             blocker::set_enabled(settings.adblock);
             blocker::set_off(&settings.adblock_off);
 
-            // Filter lists load in the background, then are checked for staleness every 6 h.
+            // The lists on disk are parsed while the window is made; the session is restored
+            // once their engine is installed, so restored tabs are filtered from their first
+            // load. Then stale lists download, and are checked again every 6 h.
+            // Zero capacity: if setup has stopped waiting, the lists come back to be installed
+            // later instead of being lost in the channel.
+            let (disk_tx, disk_lists) = std::sync::mpsc::sync_channel::<Option<blocker::Loaded>>(0);
             let loader = handle.clone();
             std::thread::spawn(move || {
-                let _ = reload_filters(&loader, false, false);
+                if let Err(std::sync::mpsc::SendError(Some(late))) =
+                    disk_tx.send(filters_on_disk(&loader))
+                {
+                    let (set, scriptlets) = (late.set, late.scriptlets);
+                    let _ = loader.run_on_main_thread(move || blocker::install(set, scriptlets));
+                }
+                let _ = reload_filters(&loader, blocker::Downloads::Stale, true);
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
-                    let _ = reload_filters(&loader, false, true);
+                    let _ = reload_filters(&loader, blocker::Downloads::Stale, true);
                 }
             });
 
@@ -1942,6 +1967,11 @@ pub fn run() {
             #[cfg(windows)]
             native::focus_closes_ext_popup(&suggest, handle.clone());
 
+            // Setup runs on the main thread, where the engine has to be built.
+            if let Ok(Some(loaded)) = disk_lists.recv_timeout(std::time::Duration::from_secs(3)) {
+                blocker::install(loaded.set, loaded.scriptlets);
+            }
+            drop(disk_lists);
             restore_session(&handle)?;
 
             tauri::async_runtime::spawn(check_for_update(handle.clone()));

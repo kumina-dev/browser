@@ -231,9 +231,18 @@ fn parse_options(trusted: bool) -> ParseOptions {
     }
 }
 
-/// Background thread: downloads stale lists (or all with `force`) and parses what's on disk,
+/// Which lists `load_filters` downloads before parsing.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Downloads {
+    /// Only what's on disk.
+    None,
+    Stale,
+    All,
+}
+
+/// Background thread: downloads lists as `downloads` says and parses what's on disk,
 /// with the scriptlets from the bundled `scriptlets` file.
-pub fn load_filters(dir: PathBuf, scriptlets: &Path, force: bool) -> Loaded {
+pub fn load_filters(dir: PathBuf, scriptlets: &Path, downloads: Downloads) -> Loaded {
     let _ = fs::create_dir_all(&dir);
     let mut set = FilterSet::new(false);
     let mut lists = 0;
@@ -242,7 +251,12 @@ pub fn load_filters(dir: PathBuf, scriptlets: &Path, force: bool) -> Loaded {
 
     for (name, url, ubo) in LISTS {
         let path = dir.join(name);
-        if force || !is_fresh(&path) {
+        let download_it = match downloads {
+            Downloads::None => false,
+            Downloads::Stale => !is_fresh(&path),
+            Downloads::All => true,
+        };
+        if download_it {
             let text = download(url).and_then(|text| match ubo {
                 true => preprocess(&text, url, &mut |url| download(url), 0),
                 false => Some(text),
@@ -312,9 +326,11 @@ pub fn install(set: FilterSet, scriptlets: Vec<Resource>) {
 
 /// The page a request belongs to, for `should_block`: the tab's page (`source`), except for
 /// the request that loads the page a navigation is going to (`navigating`), which belongs
-/// to that page. The tab only reports the new page once it has loaded.
+/// to that page. The tab only reports the new page once it has loaded. The request has no
+/// `#fragment`, the navigation can.
 pub fn request_page<'a>(uri: &'a str, request_type: &str, navigating: &str, source: &'a str) -> &'a str {
-    if request_type == "document" && uri == navigating {
+    let target = navigating.split('#').next().unwrap_or(navigating);
+    if request_type == "document" && uri == target {
         uri
     } else {
         source
@@ -496,6 +512,8 @@ mod tests {
     fn a_page_load_belongs_to_the_page_it_loads() {
         let (old, new) = ("https://a.example/", "https://b.example/page");
         assert_eq!(request_page(new, "document", new, old), new);
+        let fragment = format!("{new}#top");
+        assert_eq!(request_page(new, "document", &fragment, old), new);
         // A frame, or another document, still belongs to the tab's page.
         assert_eq!(request_page("https://c.example/frame", "document", new, old), old);
         assert_eq!(request_page(new, "script", new, old), old);
