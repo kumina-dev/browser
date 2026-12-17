@@ -5,6 +5,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { useSettings, type Settings } from "../theme";
+import changelog from "../../CHANGELOG.md?raw";
+
+type Release = { version: string; date: string; changes: string[] };
+
+// CHANGELOG.md: "## X.Y.Z (date)" headings, each followed by "- " lines.
+const RELEASES = changelog.split(/\r?\n/).reduce<Release[]>((releases, line) => {
+  const heading = line.match(/^## (\S+)(?: \((.+)\))?/);
+  if (heading) releases.push({ version: heading[1], date: heading[2] ?? "", changes: [] });
+  else if (line.startsWith("- ") && releases.length) releases[releases.length - 1].changes.push(line.slice(2));
+  return releases;
+}, []);
 
 const ENGINES = [
   { id: "google", label: "Google" },
@@ -444,32 +455,49 @@ function About() {
   };
 
   return (
-    <section>
-      <h2>Browser {version}</h2>
-      <p class="hint">
-        {state.kind === "checking" && "Checking for updates…"}
-        {state.kind === "latest" && "You're up to date."}
-        {state.kind === "available" && `Version ${state.version} is available.`}
-        {state.kind === "installing" && `Installing ${state.version}, the browser will restart…`}
-        {state.kind === "idle" && "Updates are checked on every start."}
-      </p>
-      <div class="options">
-        {state.kind === "available" ? (
-          <button class="option" onClick={() => install(state.version)}>
-            Install and restart
-          </button>
-        ) : (
-          <button
-            class="option"
-            disabled={state.kind === "checking" || state.kind === "installing"}
-            onClick={check}
-          >
-            Check for updates
-          </button>
-        )}
-      </div>
-      {state.kind === "error" && <p class="error">{state.message}</p>}
-    </section>
+    <>
+      <section>
+        <h2>Browser {version}</h2>
+        <p class="hint">
+          {state.kind === "checking" && "Checking for updates…"}
+          {state.kind === "latest" && "You're up to date."}
+          {state.kind === "available" && `Version ${state.version} is available.`}
+          {state.kind === "installing" && `Installing ${state.version}, the browser will restart…`}
+          {state.kind === "idle" && "Updates are checked on every start."}
+        </p>
+        <div class="options">
+          {state.kind === "available" ? (
+            <button class="option" onClick={() => install(state.version)}>
+              Install and restart
+            </button>
+          ) : (
+            <button
+              class="option"
+              disabled={state.kind === "checking" || state.kind === "installing"}
+              onClick={check}
+            >
+              Check for updates
+            </button>
+          )}
+        </div>
+        {state.kind === "error" && <p class="error">{state.message}</p>}
+      </section>
+      <section>
+        <h2>Changelog</h2>
+        {RELEASES.map((r) => (
+          <div class="release" key={r.version}>
+            <h3>
+              {r.version} <span class="release-date">{r.date}</span>
+            </h3>
+            <ul>
+              {r.changes.map((c) => (
+                <li>{c}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </section>
+    </>
   );
 }
 

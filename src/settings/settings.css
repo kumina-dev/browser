@@ -64,3 +64,8 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
 }
 .ext-text { flex: 1; min-width: 0; }
 .ext-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.release { margin-top: 12px; }
+.release h3 { font-size: 13px; font-weight: 600; margin: 0; }
+.release-date { font-weight: 400; color: var(--fg-muted); }
+.release ul { margin: 4px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.5; }

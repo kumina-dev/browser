@@ -44,9 +44,10 @@ cd src-tauri; cargo test   # unit tests (history.rs, suggest.rs, extensions.rs, 
 
 ## Releasing
 
-1. `node scripts/bump-version.mjs X.Y.Z`
-2. Commit "Version X.Y.Z", push to `main`
-3. GitHub → Actions → Release → Run workflow with the same version
+1. `node scripts/bump-version.mjs X.Y.Z` — also drafts the `CHANGELOG.md` section from the commit subjects since the last "Version" commit
+2. Edit the draft into user-facing bullets (`## X.Y.Z (date)` + `- ` lines; Settings → About parses exactly that)
+3. Commit "Version X.Y.Z", push to `main`
+4. GitHub → Actions → Release → Run workflow with the same version. The section becomes the release body and the updater's notes (`scripts/changelog-section.mjs`); without one the workflow fails before building.
 
 ## Gotchas
 
