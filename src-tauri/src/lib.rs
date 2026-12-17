@@ -392,6 +392,8 @@ fn create_webview(
     } else {
         builder = builder
             .browser_extensions_enabled(true)
+            // WebView2's own form suggestions open over the password manager's list.
+            .general_autofill_enabled(false)
             .initialization_script(COSMETIC_JS)
             // Tauri's file-drop handler swallows HTML5 drag-and-drop on web pages.
             .disable_drag_drop_handler();
