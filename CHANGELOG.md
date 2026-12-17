@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 (2026-12-17)
+
+- Bookmarks, with an optional bookmarks bar
+- YouTube ads blocked, using uBlock Origin's filter lists
+- Ad blocking as a built-in extension: toolbar button with the blocked count, turn it off per site
+- Changelog in Settings → About
+- Tabs start at 200 px and shrink as more open
+- Form suggestions no longer cover your password manager's list
+
 ## 0.6.0 (2026-12-16)
 
 - Find in page and per-site zoom
