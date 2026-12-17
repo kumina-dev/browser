@@ -191,19 +191,35 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
             return;
         };
 
-        // Where the tab's latest navigation goes (redirects included), for `request_page`.
-        let navigating = Arc::new(Mutex::new(String::new()));
+        // Where the tab's navigation in progress goes (redirects included), for `request_page`,
+        // with its id. Forgotten when it completes, cancelled ones (downloads) included; a
+        // superseded navigation completing doesn't clear the newer one's.
+        let navigating: Arc<Mutex<(u64, String)>> = Default::default();
         let target = navigating.clone();
         let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
             if let Some(args) = args {
-                let mut uri = PWSTR::null();
+                let (mut nav, mut uri) = (0, PWSTR::null());
+                args.NavigationId(&mut nav)?;
                 args.Uri(&mut uri)?;
-                *target.lock().unwrap() = take_pwstr(uri);
+                *target.lock().unwrap() = (nav, take_pwstr(uri));
+            }
+            Ok(())
+        }));
+        let done = navigating.clone();
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut nav = 0;
+                args.NavigationId(&mut nav)?;
+                let mut target = done.lock().unwrap();
+                if target.0 == nav {
+                    target.1.clear();
+                }
             }
             Ok(())
         }));
         let mut token = Default::default();
         let _ = core.add_NavigationStarting(&starting, &mut token);
+        let _ = core.add_NavigationCompleted(&completed, &mut token);
         let Ok(env) = core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()) else {
             return;
         };
@@ -243,7 +259,7 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
             let source = take_pwstr(src);
             let page = {
                 let navigating = navigating.lock().unwrap();
-                blocker::request_page(&uri, kind, &navigating, &source).to_string()
+                blocker::request_page(&uri, kind, &navigating.1, &source).to_string()
             };
 
             if blocker::should_block(&uri, &page, kind) {
