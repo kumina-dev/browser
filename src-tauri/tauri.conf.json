@@ -27,6 +27,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": ["resources/ubo-scriptlets.json", "resources/ubo-scriptlets.LICENSE.txt"],
     "createUpdaterArtifacts": true
   },
   "plugins": {

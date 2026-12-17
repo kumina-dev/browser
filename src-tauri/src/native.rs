@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, ContentLoadingEventHandler,
     BrowserExtensionRemoveCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
@@ -189,6 +190,36 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
         let Ok(core) = wv.controller().CoreWebView2() else {
             return;
         };
+
+        // Where the tab's navigation in progress goes (redirects included), for `request_page`,
+        // with its id. Forgotten when it completes, cancelled ones (downloads) included; a
+        // superseded navigation completing doesn't clear the newer one's.
+        let navigating: Arc<Mutex<(u64, String)>> = Default::default();
+        let target = navigating.clone();
+        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let (mut nav, mut uri) = (0, PWSTR::null());
+                args.NavigationId(&mut nav)?;
+                args.Uri(&mut uri)?;
+                *target.lock().unwrap() = (nav, take_pwstr(uri));
+            }
+            Ok(())
+        }));
+        let done = navigating.clone();
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut nav = 0;
+                args.NavigationId(&mut nav)?;
+                let mut target = done.lock().unwrap();
+                if target.0 == nav {
+                    target.1.clear();
+                }
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&starting, &mut token);
+        let _ = core.add_NavigationCompleted(&completed, &mut token);
         let Ok(env) = core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()) else {
             return;
         };
@@ -226,19 +257,78 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
             let mut src = PWSTR::null();
             sender.Source(&mut src)?;
             let source = take_pwstr(src);
+            let page = {
+                let navigating = navigating.lock().unwrap();
+                blocker::request_page(&uri, kind, &navigating.1, &source).to_string()
+            };
 
-            if blocker::should_block(&uri, &source, kind) {
+            if blocker::should_block(&uri, &page, kind) {
                 let response =
                     env.CreateWebResourceResponse(None::<&IStream>, 403, w!("Blocked"), w!(""))?;
                 args.SetResponse(&response)?;
+                network::blocked(&app, &id);
             } else {
                 network::started(&app, &id, uri);
             }
             Ok(())
         }));
 
-        let mut token = Default::default();
         let _ = core.add_WebResourceRequested(&handler, &mut token);
+    });
+}
+
+/// Runs the scriptlets for the page a navigation goes to at document start, before the
+/// page's own scripts (YouTube's ads need that): registered when the navigation starts,
+/// replacing the previous page's.
+pub fn install_scriptlets(webview: &Webview) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        // The navigation count and the registered script's id. A registration that completes
+        // after a newer navigation started is removed again.
+        let state: Arc<Mutex<(u64, Option<String>)>> = Default::default();
+
+        let handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let navigation = {
+                let mut state = state.lock().unwrap();
+                state.0 += 1;
+                if let Some(id) = state.1.take() {
+                    let _ = sender.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                }
+                state.0
+            };
+
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            let Some(script) = blocker::page_script(&take_pwstr(uri)) else {
+                return Ok(());
+            };
+
+            let (state, core) = (state.clone(), sender.clone());
+            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |result, id| {
+                    if result.is_err() {
+                        return Ok(());
+                    }
+                    let mut state = state.lock().unwrap();
+                    if state.0 == navigation {
+                        state.1 = Some(id);
+                    } else {
+                        let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                    }
+                    Ok(())
+                },
+            ));
+            sender.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &done)?;
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&handler, &mut token);
     });
 }
 
@@ -404,6 +494,12 @@ pub fn install_loading(webview: &Webview, app: AppHandle) {
             Ok(())
         }));
 
+        let loading_id = id.clone();
+        let content = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+            network::new_page(&loading_id);
+            Ok(())
+        }));
+
         let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let (Some(sender), Some(args)) = (sender, args) else {
                 return Ok(());
@@ -422,6 +518,7 @@ pub fn install_loading(webview: &Webview, app: AppHandle) {
 
         let mut token = Default::default();
         let _ = core.add_NavigationStarting(&starting, &mut token);
+        let _ = core.add_ContentLoading(&content, &mut token);
         let _ = core.add_NavigationCompleted(&completed, &mut token);
     });
 }

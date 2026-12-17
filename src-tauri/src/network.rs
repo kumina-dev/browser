@@ -1,11 +1,12 @@
 //! Per-tab count of requests still waiting for a response, for the toolbar's activity dot.
 //! WebView2 reports requests and responses but not failures, so unanswered requests expire.
+//! Also counts the requests ad blocking blocked on the tab's page, for its popup.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::update_tab;
 
@@ -18,6 +19,9 @@ struct Tab {
     pending: Vec<(String, Instant)>,
     /// Last value sent to the UI.
     busy: bool,
+    /// Blocked on this page, and the last count sent to the ad blocking popup.
+    blocked: u32,
+    blocked_sent: u32,
 }
 
 impl Tab {
@@ -62,27 +66,67 @@ pub fn finished(app: &AppHandle, id: &str, uri: &str) {
     });
 }
 
+pub fn blocked(app: &AppHandle, id: &str) {
+    start_sweeper(app);
+    TABS.lock().unwrap().entry(id.to_string()).or_default().blocked += 1;
+}
+
+pub fn blocked_count(id: &str) -> u32 {
+    TABS.lock().unwrap().get(id).map_or(0, |t| t.blocked)
+}
+
 /// A new navigation: the old page's requests won't be answered.
 pub fn reset(app: &AppHandle, id: &str) {
     with_tab(app, id, |t| t.pending.clear());
 }
 
-/// Expires unanswered requests even when no new events arrive, and forgets closed tabs.
+/// A new page is showing: count its blocked requests from 0. Not when its navigation
+/// starts: a download or a cancelled navigation leaves the page as it was.
+pub fn new_page(id: &str) {
+    if let Some(tab) = TABS.lock().unwrap().get_mut(id) {
+        tab.blocked = 0;
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Blocked {
+    pub tab: String,
+    pub count: u32,
+}
+
+/// Expires unanswered requests even when no new events arrive, forgets closed tabs, and
+/// sends changed blocked counts to the popup (`adblock-blocked`), at most once a second.
 fn start_sweeper(app: &AppHandle) {
     SWEEPER.call_once(|| {
         let app = app.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(SWEEP_EVERY);
-                let changed: Vec<(String, bool)> = {
+                let (changed, blocked): (Vec<(String, bool)>, Vec<Blocked>) = {
                     let mut tabs = TABS.lock().unwrap();
                     tabs.retain(|id, _| app.get_webview(id).is_some());
-                    tabs.iter_mut()
+                    let changed = tabs
+                        .iter_mut()
                         .filter_map(|(id, tab)| tab.refresh().map(|busy| (id.clone(), busy)))
-                        .collect()
+                        .collect();
+                    let blocked = tabs
+                        .iter_mut()
+                        .filter(|(_, tab)| tab.blocked != tab.blocked_sent)
+                        .map(|(id, tab)| {
+                            tab.blocked_sent = tab.blocked;
+                            Blocked {
+                                tab: id.clone(),
+                                count: tab.blocked,
+                            }
+                        })
+                        .collect();
+                    (changed, blocked)
                 };
                 for (id, busy) in changed {
                     update_tab(&app, &id, |t| t.network = busy);
+                }
+                for blocked in blocked {
+                    let _ = app.emit_to(crate::EXT_POPUP, "adblock-blocked", blocked);
                 }
             }
         });

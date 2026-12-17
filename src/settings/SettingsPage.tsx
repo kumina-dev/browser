@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { useSettings, type Settings } from "../theme";
+import { AdblockIcon } from "../components/AdblockIcon";
 import changelog from "../../CHANGELOG.md?raw";
 
 type Release = { version: string; date: string; changes: string[] };
@@ -49,7 +50,6 @@ const TABS = [
   { id: "appearance", label: "Appearance" },
   { id: "history", label: "History" },
   { id: "extensions", label: "Extensions" },
-  { id: "adblock", label: "Ad blocking" },
   { id: "about", label: "About" },
 ] as const;
 
@@ -250,8 +250,9 @@ function History({ settings, update }: SectionProps) {
   );
 }
 
-function Extensions() {
+function Extensions({ settings, update }: SectionProps) {
   const [list, setList] = useState<ExtensionInfo[]>([]);
+  const [adblockOptions, setAdblockOptions] = useState(false);
   const [input, setInput] = useState("");
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -300,6 +301,12 @@ function Extensions() {
     });
   };
 
+  if (adblockOptions) {
+    return (
+      <AdblockOptions settings={settings} close={() => setAdblockOptions(false)} />
+    );
+  }
+
   return (
     <>
       <section>
@@ -327,46 +334,62 @@ function Extensions() {
 
       <section>
         <h2>Installed</h2>
-        {list.length === 0 ? (
-          <p class="hint">No extensions yet.</p>
-        ) : (
-          <ul class="extensions">
-            {list.map((ext) => (
-              <li key={ext.id} class="extension">
-                {ext.icon ? (
-                  <img class="ext-icon" src={ext.icon} alt="" />
-                ) : (
-                  <span class="ext-icon placeholder">{ext.name.slice(0, 1)}</span>
-                )}
-                <div class="ext-text">
-                  <div class="ext-name" title={ext.name}>
-                    {ext.name}
-                  </div>
-                  <p class="hint">Version {ext.version}</p>
+        <ul class="extensions">
+          <li class="extension">
+            <span class="ext-icon builtin">
+              <AdblockIcon size={20} />
+            </span>
+            <div class="ext-text">
+              <div class="ext-name">Ad blocking</div>
+              <p class="hint">Built in. Blocks ads and trackers.</p>
+            </div>
+            <button class="option" onClick={() => setAdblockOptions(true)}>
+              Options
+            </button>
+            <button
+              role="switch"
+              aria-checked={settings.adblock}
+              aria-label="Ad blocking on"
+              class={`switch ${settings.adblock ? "on" : ""}`}
+              onClick={() => update({ adblock: !settings.adblock })}
+            />
+          </li>
+          {list.map((ext) => (
+            <li key={ext.id} class="extension">
+              {ext.icon ? (
+                <img class="ext-icon" src={ext.icon} alt="" />
+              ) : (
+                <span class="ext-icon placeholder">{ext.name.slice(0, 1)}</span>
+              )}
+              <div class="ext-text">
+                <div class="ext-name" title={ext.name}>
+                  {ext.name}
                 </div>
-                <button
-                  class={`option ${confirm === ext.id ? "danger" : ""}`}
-                  onClick={() => remove(ext.id)}
-                >
-                  {confirm === ext.id ? "Remove with its data?" : "Remove"}
-                </button>
-                <button
-                  role="switch"
-                  aria-checked={ext.enabled}
-                  aria-label={`${ext.name} on`}
-                  class={`switch ${ext.enabled ? "on" : ""}`}
-                  onClick={() => toggle(ext)}
-                />
-              </li>
-            ))}
-          </ul>
-        )}
+                <p class="hint">Version {ext.version}</p>
+              </div>
+              <button
+                class={`option ${confirm === ext.id ? "danger" : ""}`}
+                onClick={() => remove(ext.id)}
+              >
+                {confirm === ext.id ? "Remove with its data?" : "Remove"}
+              </button>
+              <button
+                role="switch"
+                aria-checked={ext.enabled}
+                aria-label={`${ext.name} on`}
+                class={`switch ${ext.enabled ? "on" : ""}`}
+                onClick={() => toggle(ext)}
+              />
+            </li>
+          ))}
+        </ul>
       </section>
     </>
   );
 }
 
-function AdBlocking({ settings, update }: SectionProps) {
+/** Ad blocking's options view, opened from its row in Extensions. */
+function AdblockOptions({ settings, close }: { settings: Settings; close: () => void }) {
   const [status, setStatus] = useState<FilterStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -392,26 +415,25 @@ function AdBlocking({ settings, update }: SectionProps) {
 
   return (
     <>
+      <button class="back" onClick={close}>
+        ← Extensions
+      </button>
       <section>
-        <div class="row">
-          <div>
-            <h2>Block ads and trackers</h2>
-            <p class="hint">Takes effect when pages reload.</p>
+        <div class="extension">
+          <span class="ext-icon builtin">
+            <AdblockIcon size={20} />
+          </span>
+          <div class="ext-text">
+            <div class="ext-name">Ad blocking</div>
+            <p class="hint">Built in. Changes take effect when pages reload.</p>
           </div>
-          <button
-            role="switch"
-            aria-checked={settings.adblock}
-            aria-label="Block ads and trackers"
-            class={`switch ${settings.adblock ? "on" : ""}`}
-            onClick={() => update({ adblock: !settings.adblock })}
-          />
         </div>
       </section>
 
       <section>
         <h2>Filter lists</h2>
         <p class="hint">
-          EasyList and EasyPrivacy.{" "}
+          EasyList, EasyPrivacy and uBlock Origin's lists.{" "}
           {status?.updatedAt ? (
             <span title={new Date(status.updatedAt).toLocaleString()}>
               Updated {relative(status.updatedAt)}.
@@ -426,6 +448,28 @@ function AdBlocking({ settings, update }: SectionProps) {
           </button>
         </div>
         {error && <p class="error">{error}</p>}
+      </section>
+
+      <section>
+        <h2>Turned off on</h2>
+        {settings.adblockOff.length === 0 ? (
+          <p class="hint">No sites. Turn it off for a site from its toolbar button.</p>
+        ) : (
+          <ul class="sites">
+            {settings.adblockOff.map((host) => (
+              <li key={host} class="row">
+                <span class="site">{host}</span>
+                <button
+                  class="option"
+                  // Also reloads the site's open tabs.
+                  onClick={() => invoke("adblock_set_site", { host, off: false }).catch(console.error)}
+                >
+                  Turn back on
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </>
   );
@@ -527,8 +571,7 @@ export function SettingsPage() {
       {tab === "general" && <General settings={settings} update={update} />}
       {tab === "appearance" && <Appearance settings={settings} update={update} />}
       {tab === "history" && <History settings={settings} update={update} />}
-      {tab === "extensions" && <Extensions />}
-      {tab === "adblock" && <AdBlocking settings={settings} update={update} />}
+      {tab === "extensions" && <Extensions settings={settings} update={update} />}
       {tab === "about" && <About />}
     </main>
   );
