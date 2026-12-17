@@ -95,7 +95,12 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
 }
 .tabs.fade-left { --fade-l: 32px; }
 .tabs.fade-right { --fade-r: 32px; }
-.tab { width: auto; flex: 0 1 200px; min-width: 40px; container-type: inline-size; }
+/* Size containment zeroes a tab's intrinsic width, which would collapse the auto-sized
+   strip to the tabs' min-width; the intrinsic size lets tabs start at 200px and shrink. */
+.tab {
+  width: auto; flex: 0 1 200px; min-width: 40px;
+  container-type: inline-size; contain-intrinsic-inline-size: 200px;
+}
 
 /* Narrow tabs: icon only; the active tab shows its close button instead. */
 @container (max-width: 44px) {
