@@ -25,6 +25,14 @@ function Globe() {
   );
 }
 
+function Star() {
+  return (
+    <svg class="star" viewBox="0 0 14 14" aria-label="Bookmark">
+      <path d="M7 1.5l1.7 3.5 3.8.5-2.8 2.6.7 3.8L7 10.1l-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z" />
+    </svg>
+  );
+}
+
 function Favicon({ src }: { src: string }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) return <Globe />;
@@ -50,6 +58,7 @@ function RowView({ row }: { row: Row }) {
         <>
           <Favicon key={row.favicon} src={row.favicon} />
           <span class="main">{row.title || bare(row.url)}</span>
+          {row.bookmark && <Star />}
           <span class="secondary">{bare(row.url)}</span>
         </>
       );

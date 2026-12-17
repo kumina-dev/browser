@@ -2,7 +2,7 @@
 html, body, #root { margin: 0; height: 100%; background: var(--bg); overflow: hidden; user-select: none; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: default; }
 
-.chrome { display: flex; flex-direction: column; height: 100%; }
+.chrome { position: relative; display: flex; flex-direction: column; height: 100%; }
 
 /* Tab bar (36px) */
 .tabbar { height: 36px; display: flex; align-items: stretch; }
@@ -28,6 +28,27 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
 .wc-btn:hover { background: var(--bg-hover); }
 .wc-close:hover { background: var(--close-hover); color: #fff; }
 
+/* Bookmarks bar (28px, BOOKMARKS_BAR_HEIGHT in lib.rs). Scrolls like the tab strip. */
+.bookmarks-bar {
+  height: 28px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 8px 2px;
+  background: var(--bg-tab-active);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  --fade-l: 0px; --fade-r: 0px;
+  mask-image: linear-gradient(to right,
+    transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.bookmarks-bar.fade-left { --fade-l: 32px; }
+.bookmarks-bar.fade-right { --fade-r: 32px; }
+.bookmark {
+  flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px;
+  border-radius: 6px; font-size: 12px; color: var(--fg);
+}
+.bookmark:hover { background: var(--bg-hover); }
+.bookmark-icon { width: 14px; height: 14px; flex-shrink: 0; color: var(--fg-muted); }
+/* About 20 characters. */
+.bookmark-title { max-width: 20ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bookmarks-empty { padding: 0 8px; font-size: 12px; color: var(--fg-muted); white-space: nowrap; }
+
 /* Toolbar (40px) */
 .toolbar {
   position: relative;
@@ -47,20 +68,28 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: def
 .address:focus { border-color: var(--accent); }
 
 .address-form { flex: 1; display: flex; margin-left: 4px; }
-.address { margin-left: 0; width: 100%; padding-right: 26px; }
+.address { margin-left: 0; width: 100%; padding-right: 50px; }
 
 .address-form { position: relative; }
 .net-dot {
-  position: absolute; right: 12px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
+  position: absolute; right: 36px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
   border-radius: 50%; background: var(--accent);
   opacity: 0; transition: opacity 400ms; pointer-events: none;
 }
-.address.zoomed { padding-right: 74px; }
+.address.zoomed { padding-right: 98px; }
 .zoom-badge {
-  position: absolute; right: 26px; top: 50%; height: 20px; margin-top: -10px; padding: 0 6px;
+  position: absolute; right: 50px; top: 50%; height: 20px; margin-top: -10px; padding: 0 6px;
   border-radius: 10px; font-size: 11px; color: var(--fg-muted); font-variant-numeric: tabular-nums;
 }
 .zoom-badge:hover { background: var(--bg-hover); color: var(--fg); }
+.star-btn {
+  position: absolute; right: 5px; top: 50%; width: 22px; height: 22px; margin-top: -11px;
+  display: grid; place-items: center; border-radius: 11px; color: var(--fg-muted);
+}
+.star-btn svg { fill: none; }
+.star-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.star-btn.on { color: var(--accent); }
+.star-btn.on svg { fill: currentColor; }
 .net-dot.on { opacity: 1; transition-duration: 100ms; animation: pulse 1s ease-in-out infinite; }
 
 .tab-icon { width: 16px; height: 16px; flex-shrink: 0; }

@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { looksLikeAddress, type Row } from "../suggest/rows";
 
-type HistoryMatch = { url: string; title: string; favicon: string };
+type HistoryMatch = { url: string; title: string; favicon: string; bookmark: boolean };
 
 /** Wait for a pause in typing before asking. */
 const DEBOUNCE_MS = 120;

@@ -12,6 +12,8 @@ export type Settings = {
   historyDays: number;
   /** Ask the search engine for address bar suggestions. */
   searchSuggestions: boolean;
+  /** Show the bookmarks bar under the toolbar. */
+  bookmarksBar: boolean;
 };
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");

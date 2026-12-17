@@ -1,4 +1,5 @@
 mod blocker;
+mod bookmarks;
 mod extensions;
 mod history;
 #[cfg(windows)]
@@ -25,7 +26,10 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt, DEFAULT_FILENAME};
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 
+/// Tab bar and toolbar; must match App.css.
 const UI_HEIGHT: f64 = 76.0;
+/// The bookmarks bar under the toolbar, when the setting is on; must match App.css.
+const BOOKMARKS_BAR_HEIGHT: f64 = 28.0;
 const COSMETIC_JS: &str = include_str!("cosmetic.js");
 const LINKS_JS: &str = include_str!("links.js");
 
@@ -187,10 +191,19 @@ fn filters_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 
 // ---------- Layout ----------
 
+/// Height of the `ui` webview in logical pixels: where pages start.
+fn ui_height(app: &AppHandle) -> f64 {
+    if app.state::<SettingsStore>().get().bookmarks_bar {
+        UI_HEIGHT + BOOKMARKS_BAR_HEIGHT
+    } else {
+        UI_HEIGHT
+    }
+}
+
 fn content_bounds(window: &Window) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
     let size = window.inner_size().unwrap_or(PhysicalSize::new(1280, 800));
     let scale = window.scale_factor().unwrap_or(1.0);
-    let ui_h = (UI_HEIGHT * scale) as u32;
+    let ui_h = (ui_height(window.app_handle()) * scale) as u32;
     (
         PhysicalPosition::new(0, ui_h as i32),
         PhysicalSize::new(size.width, size.height.saturating_sub(ui_h)),
@@ -812,6 +825,7 @@ enum Shortcut {
     FocusAddress,
     Find,
     History,
+    Bookmark,
     Back,
     Forward,
 }
@@ -834,6 +848,7 @@ fn handle_shortcut(app: &AppHandle, shortcut: Shortcut) {
         Shortcut::History => {
             let _ = open_internal_tab(app, "history");
         }
+        Shortcut::Bookmark => toggle_bookmark(app),
         Shortcut::Back => {
             let _ = step_history(app, true);
         }
@@ -1181,7 +1196,7 @@ async fn extension_popup(app: AppHandle, id: String, right: f64) -> Result<(), S
         builder = builder.with_environment(environment);
     }
     let (pos, size) = (
-        LogicalPosition::new(right - POPUP_MIN, UI_HEIGHT),
+        LogicalPosition::new(right - POPUP_MIN, ui_height(&app)),
         LogicalSize::new(POPUP_MIN, POPUP_MIN),
     );
     let popup = window
@@ -1265,7 +1280,7 @@ fn fit_ext_popup(
             continue;
         }
         let x = (right - size.0).max(0.0);
-        let _ = popup.set_position(LogicalPosition::new(x, UI_HEIGHT));
+        let _ = popup.set_position(LogicalPosition::new(x, ui_height(&app)));
         let _ = popup.set_size(LogicalSize::new(size.0, size.1));
         if fitted.is_none() {
             let _ = popup.show();
@@ -1360,11 +1375,18 @@ async fn suggest_pick(app: AppHandle, input: String, search: bool) -> Result<(),
     Ok(())
 }
 
-/// Address bar suggestions from history. Instant, unlike suggest_search.
+/// Address bar suggestions from bookmarks and history. Instant, unlike suggest_search.
 #[tauri::command]
 async fn suggest_history(app: AppHandle, query: String) -> Vec<history::Match> {
-    app.state::<history::History>()
-        .suggest(query.trim(), SUGGESTIONS as u32)
+    let query = query.trim();
+    let marked = app
+        .state::<bookmarks::BookmarkStore>()
+        .matches(query, bookmarks::MAX_SUGGESTED);
+    // Extra history rows to fill in for the ones that turn out to be bookmarks.
+    let visited = app
+        .state::<history::History>()
+        .suggest(query, (SUGGESTIONS + marked.len()) as u32);
+    bookmarks::with_bookmarks(marked, visited, SUGGESTIONS)
 }
 
 /// Address bar suggestions from the search engine; none when the setting is off or the
@@ -1396,6 +1418,65 @@ async fn history_delete(app: AppHandle, id: i64) {
 #[tauri::command]
 async fn history_clear(app: AppHandle) {
     app.state::<history::History>().clear();
+}
+
+// ---------- Bookmarks ----------
+
+fn emit_bookmarks(app: &AppHandle) {
+    let list = app.state::<bookmarks::BookmarkStore>().list();
+    let _ = app.emit("bookmarks-changed", list);
+}
+
+/// Bookmarks the active tab's page or removes its bookmark (the star, Ctrl+D).
+fn toggle_bookmark(app: &AppHandle) {
+    let page = {
+        let state = app.state::<TabsState>();
+        let tabs = state.lock().unwrap();
+        let page = tabs
+            .list
+            .iter()
+            .find(|t| Some(&t.id) == tabs.active.as_ref())
+            .map(|t| (t.url.clone(), t.title.clone(), t.favicon.clone()));
+        page
+    };
+    let Some((url, title, favicon)) = page else {
+        return;
+    };
+    if app
+        .state::<bookmarks::BookmarkStore>()
+        .toggle(&url, &title, &favicon)
+        .is_some()
+    {
+        emit_bookmarks(app);
+    }
+}
+
+#[tauri::command]
+async fn bookmarks_list(app: AppHandle) -> Vec<bookmarks::Bookmark> {
+    app.state::<bookmarks::BookmarkStore>().list()
+}
+
+#[tauri::command]
+async fn bookmark_active(app: AppHandle) {
+    toggle_bookmark(&app);
+}
+
+/// A click on the bookmarks bar: the active tab, or a background tab (Ctrl/middle-click).
+/// Async: crossing from an internal page creates a webview.
+#[tauri::command]
+async fn open_bookmark(app: AppHandle, url: String, background: bool) -> Result<(), String> {
+    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("not a web address: {url}"));
+    }
+    if background {
+        return create_tab(&app, WebviewUrl::External(parsed), true).map(|_| ());
+    }
+    active_tab(&app)?.navigate(parsed).map_err(|e| e.to_string())?;
+    if let Ok(tab) = active_tab(&app) {
+        let _ = tab.set_focus();
+    }
+    Ok(())
 }
 
 // ---------- Find in page ----------
@@ -1532,11 +1613,14 @@ fn get_settings(app: AppHandle) -> Settings {
 
 #[tauri::command]
 fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
-    let before = app.state::<SettingsStore>().get().history_days;
+    let before = app.state::<SettingsStore>().get();
     let saved = app.state::<SettingsStore>().set(settings)?;
     blocker::set_enabled(saved.adblock);
-    if saved.history_days != before {
+    if saved.history_days != before.history_days {
         app.state::<history::History>().prune(saved.history_days);
+    }
+    if saved.bookmarks_bar != before.bookmarks_bar {
+        layout(&app);
     }
     let _ = app.emit("settings-changed", saved);
     Ok(())
@@ -1664,6 +1748,9 @@ pub fn run() {
             history_list,
             history_delete,
             history_clear,
+            bookmarks_list,
+            bookmark_active,
+            open_bookmark,
             suggest_history,
             suggest_search,
             suggest_show,
@@ -1687,6 +1774,7 @@ pub fn run() {
             app.manage(SettingsStore::load(data_dir.join("settings.json")));
             app.manage(SessionStore::new(data_dir.join("session.json")));
             app.manage(zoom::ZoomStore::load(data_dir.join("zoom.json")));
+            app.manage(bookmarks::BookmarkStore::load(data_dir.join("bookmarks.json")));
             let extensions_dir = data_dir.join("extensions");
             app.manage(extensions::ExtensionStore::load(extensions_dir));
             let history = history::History::open(&data_dir.join("history.db"));
@@ -1723,7 +1811,7 @@ pub fn run() {
                 WebviewBuilder::new("ui", WebviewUrl::App(Default::default()))
                     .data_directory(ui_data.clone()),
                 LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(w, UI_HEIGHT),
+                LogicalSize::new(w, ui_height(&handle)),
             )?;
 
             #[cfg(windows)]
@@ -1751,7 +1839,7 @@ pub fn run() {
                 WebviewBuilder::new("suggest", WebviewUrl::App("suggest.html".into()))
                     .data_directory(ui_data)
                     .background_color(page_background(&handle)),
-                LogicalPosition::new(0.0, UI_HEIGHT),
+                LogicalPosition::new(0.0, ui_height(&handle)),
                 LogicalSize::new(400.0, 100.0),
             )?;
             let _ = suggest.hide();

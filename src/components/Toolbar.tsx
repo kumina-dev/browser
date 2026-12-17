@@ -13,6 +13,8 @@ type Props = {
   zoom: number;
   focusTick: number;
   update: string | null;
+  canBookmark: boolean;
+  bookmarked: boolean;
 };
 
 const call = (cmd: string, args?: Record<string, unknown>) =>
@@ -27,6 +29,8 @@ export function Toolbar({
   zoom,
   focusTick,
   update,
+  canBookmark,
+  bookmarked,
 }: Props) {
   const shown = url === "browser://newtab" ? "" : url;
   
@@ -58,7 +62,6 @@ export function Toolbar({
 
   return (
     <div class="toolbar">
-      {loading && <div class="page-progress" />}
       <button class="nav-btn" disabled={!canGoBack} onClick={() => call("go_back")} aria-label="Back">
         <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
           <path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.5" />
@@ -128,6 +131,25 @@ export function Toolbar({
         )}
         {/* While a page loads the progress bar already says so. */}
         <span class={network && !loading ? "net-dot on" : "net-dot"} />
+        {canBookmark && (
+          <button
+            type="button"
+            class={bookmarked ? "star-btn on" : "star-btn"}
+            title={bookmarked ? "Remove bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)"}
+            aria-label={bookmarked ? "Remove bookmark" : "Bookmark this page"}
+            aria-pressed={bookmarked}
+            onClick={() => call("bookmark_active")}
+          >
+            <svg width="14" height="14" viewBox="0 0 14 14">
+              <path
+                d="M7 1.5l1.7 3.5 3.8.5-2.8 2.6.7 3.8L7 10.1l-3.4 1.8.7-3.8-2.8-2.6 3.8-.5z"
+                stroke="currentColor"
+                stroke-width="1.2"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        )}
       </form>
       <ExtensionButtons />
       {update && (

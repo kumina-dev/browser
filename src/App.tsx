@@ -6,6 +6,7 @@ import "./App.css";
 import { useSettings } from "./theme";
 import { TabBar } from "./components/TabBar";
 import { Toolbar } from "./components/Toolbar";
+import { BookmarksBar } from "./components/BookmarksBar";
 
 export type TabState = {
   id: string;
@@ -19,6 +20,10 @@ export type TabState = {
   zoom: number;
 };
 type Snapshot = { tabs: TabState[]; activeId: string | null };
+export type Bookmark = { url: string; title: string; favicon: string };
+
+/** Mirrors history::same_page: addresses that differ only in the #fragment. */
+const samePage = (a: string, b: string) => a.split("#")[0] === b.split("#")[0];
 
 function displayUrl(url: string) {
   try {
@@ -35,10 +40,11 @@ function displayUrl(url: string) {
 }
 
 export default function App() {
-  useSettings();
+  const [settings] = useSettings();
   const [snap, setSnap] = useState<Snapshot>({ tabs: [], activeId: null });
   const [focusTick, setFocusTick] = useState(0);
   const [update, setUpdate] = useState<string | null>(null);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
 
   useEffect(() => {
     invoke<Snapshot>("get_tabs").then(setSnap).catch(console.error);
@@ -46,14 +52,21 @@ export default function App() {
     const unFocus = listen("focus-address", () => setFocusTick((n) => n + 1));
     invoke<string | null>("get_update").then(setUpdate).catch(console.error);
     const unUpdate = listen<string>("update-available", (e) => setUpdate(e.payload));
+    invoke<Bookmark[]>("bookmarks_list").then(setBookmarks).catch(console.error);
+    const unBookmarks = listen<Bookmark[]>("bookmarks-changed", (e) => setBookmarks(e.payload));
     return () => {
       unTabs.then((fn) => fn());
       unFocus.then((fn) => fn());
       unUpdate.then((fn) => fn());
+      unBookmarks.then((fn) => fn());
     };
   }, []);
 
   const active = snap.tabs.find((t) => t.id === snap.activeId);
+  const pageUrl = active?.url ?? "";
+  // Same rule as history::recordable, which bookmarks.rs uses.
+  const canBookmark = /^https?:\/\//.test(pageUrl);
+  const bookmarked = canBookmark && bookmarks.some((b) => samePage(b.url, pageUrl));
 
   return (
     <div class="chrome">
@@ -67,7 +80,12 @@ export default function App() {
         zoom={active?.zoom ?? 1}
         focusTick={focusTick}
         update={update}
+        canBookmark={canBookmark}
+        bookmarked={bookmarked}
       />
+      {settings?.bookmarksBar && <BookmarksBar bookmarks={bookmarks} />}
+      {/* Along the bottom of the browser's UI: the top edge of the page. */}
+      {active?.loading && <div class="page-progress" />}
     </div>
   );
 }

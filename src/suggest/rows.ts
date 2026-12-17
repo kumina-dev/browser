@@ -1,7 +1,7 @@
 /** A row in the address bar's suggestion list. Built by the Toolbar, drawn by suggest.html. */
 export type Row =
   | { kind: "input"; text: string; isAddress: boolean }
-  | { kind: "history"; url: string; title: string; favicon: string }
+  | { kind: "history"; url: string; title: string; favicon: string; bookmark: boolean }
   | { kind: "search"; text: string };
 
 export type RowsPayload = { rows: Row[]; selected: number };
