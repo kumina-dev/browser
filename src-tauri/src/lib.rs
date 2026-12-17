@@ -189,6 +189,26 @@ fn filters_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// uBO's scriptlets, bundled (scripts/ubo-scriptlets.mjs).
+fn scriptlets_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .resolve("resources/ubo-scriptlets.json", tauri::path::BaseDirectory::Resource)
+        .map_err(|e| e.to_string())
+}
+
+/// Worker thread: loads the filter lists and installs them on the main thread, where the
+/// engine lives. Downloads stale lists, or all with `force`; with `only_if_new` nothing is
+/// installed unless a list was downloaded. Returns how many lists failed to download.
+fn reload_filters(app: &AppHandle, force: bool, only_if_new: bool) -> Result<usize, String> {
+    let loaded = blocker::load_filters(filters_dir(app)?, &scriptlets_path(app)?, force);
+    if loaded.lists > 0 && !(only_if_new && loaded.downloaded == 0) {
+        let (set, scriptlets) = (loaded.set, loaded.scriptlets);
+        app.run_on_main_thread(move || blocker::install(set, scriptlets))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(loaded.failed)
+}
+
 // ---------- Layout ----------
 
 /// Height of the `ui` webview in logical pixels: where pages start.
@@ -437,6 +457,7 @@ fn create_webview(
             native::install_source_tracking(&webview, app.clone());
             native::install_adblock(&webview, app.clone());
             native::install_cosmetic(&webview);
+            native::install_scriptlets(&webview);
             native::install_favicon(&webview, app.clone());
             native::install_popups(&webview, app.clone());
             native::install_network(&webview, app.clone());
@@ -1142,6 +1163,8 @@ struct SuggestShown(std::sync::atomic::AtomicBool);
 
 /// The webview showing an extension's toolbar popup, under its button.
 const EXT_POPUP: &str = "extpopup";
+/// Ad blocking's id in `extension_popup`: its popup is adblock.html, one of our pages.
+const ADBLOCK: &str = "adblock";
 /// Chrome's limits for popups.
 const POPUP_MIN: f64 = 25.0;
 const POPUP_MAX: (f64, f64) = (800.0, 600.0);
@@ -1161,13 +1184,20 @@ struct ExtPopupState {
 struct ExtPopup(Mutex<ExtPopupState>);
 
 /// Opens extension `id`'s popup with its right edge at `right` (the button's, in the UI's
-/// CSS pixels), or leaves it closed if that click is what just closed it.
+/// CSS pixels), or leaves it closed if that click is what just closed it. `ADBLOCK` opens
+/// ad blocking's.
 #[tauri::command]
 async fn extension_popup(app: AppHandle, id: String, right: f64) -> Result<(), String> {
-    let page = app
-        .state::<extensions::ExtensionStore>()
-        .popup(&id)
-        .ok_or("this extension has no popup")?;
+    let builtin = id == ADBLOCK;
+    let page = if builtin {
+        None
+    } else {
+        Some(
+            app.state::<extensions::ExtensionStore>()
+                .popup(&id)
+                .ok_or("this extension has no popup")?,
+        )
+    };
     {
         let state = app.state::<ExtPopup>();
         let mut popup = state.0.lock().unwrap();
@@ -1185,15 +1215,25 @@ async fn extension_popup(app: AppHandle, id: String, right: f64) -> Result<(), S
     });
     let _ = done.1.recv();
 
-    let url = Url::parse(&format!("chrome-extension://{id}/{page}")).map_err(|e| e.to_string())?;
     let window = app.get_window("main").ok_or("main window not found")?;
-    let mut builder = WebviewBuilder::new(EXT_POPUP, WebviewUrl::External(url))
-        .background_color(page_background(&app))
-        .browser_extensions_enabled(true)
-        .disable_drag_drop_handler();
+    let mut builder = match &page {
+        // Ours, like the other internal pages: in the UI's data folder, without extensions.
+        None => WebviewBuilder::new(EXT_POPUP, WebviewUrl::App("adblock.html".into()))
+            .data_directory(ui_data_dir(&app)?),
+        Some(page) => {
+            let url = Url::parse(&format!("chrome-extension://{id}/{page}"))
+                .map_err(|e| e.to_string())?;
+            WebviewBuilder::new(EXT_POPUP, WebviewUrl::External(url))
+                .browser_extensions_enabled(true)
+        }
+    }
+    .background_color(page_background(&app))
+    .disable_drag_drop_handler();
     #[cfg(windows)]
-    if let Some(environment) = native::shared_environment() {
-        builder = builder.with_environment(environment);
+    if !builtin {
+        if let Some(environment) = native::shared_environment() {
+            builder = builder.with_environment(environment);
+        }
     }
     let (pos, size) = (
         LogicalPosition::new(right - POPUP_MIN, ui_height(&app)),
@@ -1219,10 +1259,12 @@ async fn extension_popup(app: AppHandle, id: String, right: f64) -> Result<(), S
     };
     #[cfg(windows)]
     {
-        native::share_environment(&popup, app.clone());
-        native::install_extensions(&popup, app.clone());
-        // Its tabs.create, like "Sign in" or "Settings", opens a tab.
-        native::install_popups(&popup, app.clone());
+        if !builtin {
+            native::share_environment(&popup, app.clone());
+            native::install_extensions(&popup, app.clone());
+            // Its tabs.create, like "Sign in" or "Settings", opens a tab.
+            native::install_popups(&popup, app.clone());
+        }
         native::install_ext_popup(&popup, app.clone());
     }
     std::thread::spawn(move || fit_ext_popup(app, generation, right, loaded));
@@ -1616,6 +1658,7 @@ fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let before = app.state::<SettingsStore>().get();
     let saved = app.state::<SettingsStore>().set(settings)?;
     blocker::set_enabled(saved.adblock);
+    blocker::set_off(&saved.adblock_off);
     if saved.history_days != before.history_days {
         app.state::<history::History>().prune(saved.history_days);
     }
@@ -1631,6 +1674,60 @@ async fn open_settings(app: AppHandle) -> Result<(), String> {
     open_internal_tab(&app, "settings")
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdblockPageInfo {
+    tab: String,
+    /// None on pages that aren't websites (internal pages, about:blank).
+    host: Option<String>,
+    blocked: u32,
+    /// The `adblock` setting.
+    enabled: bool,
+    /// Turned off for this site.
+    site_off: bool,
+}
+
+/// What the ad blocking popup shows for the active tab.
+#[tauri::command]
+fn adblock_page_info(app: AppHandle) -> Result<AdblockPageInfo, String> {
+    let id = active_id(&app).ok_or("no active tab")?;
+    let url = snapshot(&app)
+        .tabs
+        .into_iter()
+        .find(|t| t.id == id)
+        .map(|t| t.url)
+        .unwrap_or_default();
+    let host = url
+        .starts_with("http")
+        .then(|| zoom::host(&url))
+        .flatten();
+    let settings = app.state::<SettingsStore>().get();
+    Ok(AdblockPageInfo {
+        blocked: network::blocked_count(&id),
+        enabled: settings.adblock,
+        site_off: host.as_ref().is_some_and(|h| settings.adblock_off.contains(h)),
+        host,
+        tab: id,
+    })
+}
+
+/// Turns ad blocking off (or back on) for `host` and reloads the active tab if it's there,
+/// since a page only changes when it loads.
+#[tauri::command]
+fn adblock_set_site(app: AppHandle, host: String, off: bool) -> Result<(), String> {
+    let mut settings = app.state::<SettingsStore>().get();
+    settings.adblock_off.retain(|h| *h != host);
+    if off {
+        settings.adblock_off.push(host.clone());
+    }
+    set_settings(app.clone(), settings)?;
+    let info = adblock_page_info(app.clone())?;
+    if info.host.as_deref() == Some(host.as_str()) {
+        reload(app)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_filter_status(app: AppHandle) -> Result<blocker::FilterStatus, String> {
     Ok(blocker::filter_status(&filters_dir(&app)?))
@@ -1638,22 +1735,14 @@ fn get_filter_status(app: AppHandle) -> Result<blocker::FilterStatus, String> {
 
 #[tauri::command]
 async fn update_filters(app: AppHandle) -> Result<blocker::FilterStatus, String> {
-    let dir = filters_dir(&app)?;
-    let worker_dir = dir.clone();
-    let loaded = tauri::async_runtime::spawn_blocking(move || blocker::load_filters(worker_dir, true))
+    let worker = app.clone();
+    let failed = tauri::async_runtime::spawn_blocking(move || reload_filters(&worker, true, false))
         .await
-        .map_err(|e| e.to_string())?;
-
-    let failed = loaded.failed;
-    if loaded.lists > 0 {
-        let set = loaded.set;
-        app.run_on_main_thread(move || blocker::install(set))
-            .map_err(|e| e.to_string())?;
-    }
+        .map_err(|e| e.to_string())??;
     if failed > 0 {
         return Err(format!("{failed} filter list(s) failed to download"));
     }
-    Ok(blocker::filter_status(&dir))
+    Ok(blocker::filter_status(&filters_dir(&app)?))
 }
 
 // ---------- Updates ----------
@@ -1760,6 +1849,8 @@ pub fn run() {
             get_settings,
             set_settings,
             open_settings,
+            adblock_page_info,
+            adblock_set_site,
             get_filter_status,
             update_filters,
             check_update,
@@ -1780,18 +1871,18 @@ pub fn run() {
             let history = history::History::open(&data_dir.join("history.db"));
             history.prune(app.state::<SettingsStore>().get().history_days);
             app.manage(history);
-            blocker::set_enabled(app.state::<SettingsStore>().get().adblock);
+            let settings = app.state::<SettingsStore>().get();
+            blocker::set_enabled(settings.adblock);
+            blocker::set_off(&settings.adblock_off);
 
-            // Filter lists load in the background; the engine itself lives on the main thread.
-            let filters_dir = data_dir.join("filters");
+            // Filter lists load in the background, then are checked for staleness every 6 h.
             let loader = handle.clone();
             std::thread::spawn(move || {
-                let loaded = blocker::load_filters(filters_dir, false);
-                let lists = loaded.lists;
-                let _ = loader.run_on_main_thread(move || {
-                    blocker::install(loaded.set);
-                    println!("[adblock] {lists} filter lists loaded");
-                });
+                let _ = reload_filters(&loader, false, false);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                    let _ = reload_filters(&loader, false, true);
+                }
             });
 
             let window = WindowBuilder::new(app, "main")

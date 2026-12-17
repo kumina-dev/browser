@@ -9,6 +9,8 @@ pub struct Settings {
     pub theme: String,
     pub accent: String,
     pub adblock: bool,
+    /// Hosts where ad blocking is off.
+    pub adblock_off: Vec<String>,
     pub restore_session: bool,
     /// Days of history to keep; 0 = forever.
     pub history_days: u32,
@@ -25,6 +27,7 @@ impl Default for Settings {
             theme: "dark".into(),
             accent: "#7c9cff".into(),
             adblock: true,
+            adblock_off: Vec::new(),
             restore_session: true,
             history_days: 90,
             search_suggestions: true,
@@ -69,6 +72,12 @@ impl SettingsStore {
         if !valid_accent {
             new.accent = defaults.accent;
         }
+        new.adblock_off.retain(|host| !host.is_empty());
+        for host in &mut new.adblock_off {
+            *host = host.to_ascii_lowercase();
+        }
+        new.adblock_off.sort();
+        new.adblock_off.dedup();
         if !matches!(new.history_days, 0 | 7 | 30 | 90 | 365) {
             new.history_days = defaults.history_days;
         }

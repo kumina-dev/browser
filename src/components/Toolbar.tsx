@@ -151,7 +151,7 @@ export function Toolbar({
           </button>
         )}
       </form>
-      <ExtensionButtons />
+      <ExtensionButtons url={url} />
       {update && (
         <button
           class="nav-btn update-btn"

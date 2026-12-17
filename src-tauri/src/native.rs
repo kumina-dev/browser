@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
@@ -231,6 +232,7 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
                 let response =
                     env.CreateWebResourceResponse(None::<&IStream>, 403, w!("Blocked"), w!(""))?;
                 args.SetResponse(&response)?;
+                network::blocked(&app, &id);
             } else {
                 network::started(&app, &id, uri);
             }
@@ -239,6 +241,61 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
 
         let mut token = Default::default();
         let _ = core.add_WebResourceRequested(&handler, &mut token);
+    });
+}
+
+/// Runs the scriptlets for the page a navigation goes to at document start, before the
+/// page's own scripts (YouTube's ads need that): registered when the navigation starts,
+/// replacing the previous page's.
+pub fn install_scriptlets(webview: &Webview) {
+    let _ = webview.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else {
+            return;
+        };
+        // The navigation count and the registered script's id. A registration that completes
+        // after a newer navigation started is removed again.
+        let state: Arc<Mutex<(u64, Option<String>)>> = Default::default();
+
+        let handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let navigation = {
+                let mut state = state.lock().unwrap();
+                state.0 += 1;
+                if let Some(id) = state.1.take() {
+                    let _ = sender.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                }
+                state.0
+            };
+
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            let Some(script) = blocker::page_script(&take_pwstr(uri)) else {
+                return Ok(());
+            };
+
+            let (state, core) = (state.clone(), sender.clone());
+            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |result, id| {
+                    if result.is_err() {
+                        return Ok(());
+                    }
+                    let mut state = state.lock().unwrap();
+                    if state.0 == navigation {
+                        state.1 = Some(id);
+                    } else {
+                        let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id));
+                    }
+                    Ok(())
+                },
+            ));
+            sender.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &done)?;
+            Ok(())
+        }));
+
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&handler, &mut token);
     });
 }
 

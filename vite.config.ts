@@ -19,6 +19,7 @@ export default defineConfig(() => ({
         find: fileURLToPath(new URL("find.html", import.meta.url)),
         history: fileURLToPath(new URL("history.html", import.meta.url)),
         suggest: fileURLToPath(new URL("suggest.html", import.meta.url)),
+        adblock: fileURLToPath(new URL("adblock.html", import.meta.url)),
       },
     },
   },

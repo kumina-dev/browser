@@ -62,6 +62,10 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
   display: grid; place-items: center; border-radius: 8px;
   background: var(--bg-input); color: var(--fg-muted); font-weight: 600;
 }
+.ext-icon.builtin {
+  display: grid; place-items: center; border-radius: 8px;
+  background: var(--bg-input); color: var(--accent);
+}
 .ext-text { flex: 1; min-width: 0; }
 .ext-name { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -69,3 +73,12 @@ h2 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
 .release h3 { font-size: 13px; font-weight: 600; margin: 0; }
 .release-date { font-weight: 400; color: var(--fg-muted); }
 .release ul { margin: 4px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.5; }
+
+.back {
+  font: inherit; font-size: 13px; color: var(--fg-muted); background: none;
+  border: 0; padding: 8px 0; cursor: pointer;
+}
+.back:hover { color: var(--fg); }
+
+.sites { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.site { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

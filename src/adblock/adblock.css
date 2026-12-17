@@ -1,0 +1,42 @@
+* { box-sizing: border-box; }
+/* No 100% heights: the popup is sized to this page's content (fit_ext_popup). */
+html, body { margin: 0; user-select: none; }
+
+/* Transparent until the theme is known, so WebView2's background (set from Rust) shows through. */
+html[data-theme] body { background: var(--bg-tab-active); }
+
+.popup { width: 260px; color: var(--fg); font-size: 13px; }
+
+header {
+  display: flex; align-items: center; gap: 8px; padding: 12px 14px;
+  border-bottom: 1px solid var(--bg-hover);
+}
+.icon { display: grid; color: var(--fg-muted); }
+.icon.on { color: var(--accent); }
+.name { font-weight: 600; }
+
+.count { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 18px 14px 16px; }
+.number { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.label { color: var(--fg-muted); }
+
+.site {
+  display: flex; align-items: center; gap: 12px; padding: 12px 14px;
+  border-top: 1px solid var(--bg-hover);
+}
+.site-text { flex: 1; min-width: 0; }
+.host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.message { margin: 0; padding: 18px 14px; color: var(--fg-muted); text-align: center; }
+
+.switch {
+  position: relative; flex-shrink: 0; width: 36px; height: 20px;
+  border: 0; border-radius: 10px; background: var(--bg-hover); cursor: pointer;
+}
+.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px;
+  width: 14px; height: 14px; border-radius: 50%; background: var(--fg-muted);
+  transition: transform 150ms ease, background 150ms ease;
+}
+.switch.on { background: var(--accent); }
+.switch.on::after { transform: translateX(16px); background: #fff; }
+.switch:disabled { opacity: 0.6; cursor: default; }

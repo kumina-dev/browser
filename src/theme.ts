@@ -7,6 +7,8 @@ export type Settings = {
   theme: "dark" | "light" | "system";
   accent: string;
   adblock: boolean;
+  /** Hosts where ad blocking is off. */
+  adblockOff: string[];
   restoreSession: boolean;
   /** Days of history to keep; 0 = forever. */
   historyDays: number;
