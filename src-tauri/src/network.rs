@@ -77,10 +77,15 @@ pub fn blocked_count(id: &str) -> u32 {
 
 /// A new navigation: the old page's requests won't be answered.
 pub fn reset(app: &AppHandle, id: &str) {
-    with_tab(app, id, |t| {
-        t.pending.clear();
-        t.blocked = 0;
-    });
+    with_tab(app, id, |t| t.pending.clear());
+}
+
+/// A new page is showing: count its blocked requests from 0. Not when its navigation
+/// starts: a download or a cancelled navigation leaves the page as it was.
+pub fn new_page(id: &str) {
+    if let Some(tab) = TABS.lock().unwrap().get_mut(id) {
+        tab.blocked = 0;
+    }
 }
 
 #[derive(Clone, serde::Serialize)]

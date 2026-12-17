@@ -199,7 +199,10 @@ fn scriptlets_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 /// Worker thread: loads the filter lists and installs them on the main thread, where the
 /// engine lives. Downloads stale lists, or all with `force`; with `only_if_new` nothing is
 /// installed unless a list was downloaded. Returns how many lists failed to download.
+/// One at a time: two would write and read the same list files.
 fn reload_filters(app: &AppHandle, force: bool, only_if_new: bool) -> Result<usize, String> {
+    static RELOADING: Mutex<()> = Mutex::new(());
+    let _one = RELOADING.lock().unwrap_or_else(|e| e.into_inner());
     let loaded = blocker::load_filters(filters_dir(app)?, &scriptlets_path(app)?, force);
     if loaded.lists > 0 && !(only_if_new && loaded.downloaded == 0) {
         let (set, scriptlets) = (loaded.set, loaded.scriptlets);

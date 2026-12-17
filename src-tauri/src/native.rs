@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    BrowserExtensionEnableCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, ContentLoadingEventHandler,
     BrowserExtensionRemoveCompletedHandler, DOMContentLoadedEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
@@ -190,6 +190,20 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
         let Ok(core) = wv.controller().CoreWebView2() else {
             return;
         };
+
+        // Where the tab's latest navigation goes (redirects included), for `request_page`.
+        let navigating = Arc::new(Mutex::new(String::new()));
+        let target = navigating.clone();
+        let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                *target.lock().unwrap() = take_pwstr(uri);
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core.add_NavigationStarting(&starting, &mut token);
         let Ok(env) = core.cast::<ICoreWebView2_2>().and_then(|c| c.Environment()) else {
             return;
         };
@@ -227,8 +241,12 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
             let mut src = PWSTR::null();
             sender.Source(&mut src)?;
             let source = take_pwstr(src);
+            let page = {
+                let navigating = navigating.lock().unwrap();
+                blocker::request_page(&uri, kind, &navigating, &source).to_string()
+            };
 
-            if blocker::should_block(&uri, &source, kind) {
+            if blocker::should_block(&uri, &page, kind) {
                 let response =
                     env.CreateWebResourceResponse(None::<&IStream>, 403, w!("Blocked"), w!(""))?;
                 args.SetResponse(&response)?;
@@ -239,7 +257,6 @@ pub fn install_adblock(webview: &Webview, app: AppHandle) {
             Ok(())
         }));
 
-        let mut token = Default::default();
         let _ = core.add_WebResourceRequested(&handler, &mut token);
     });
 }
@@ -461,6 +478,12 @@ pub fn install_loading(webview: &Webview, app: AppHandle) {
             Ok(())
         }));
 
+        let loading_id = id.clone();
+        let content = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+            network::new_page(&loading_id);
+            Ok(())
+        }));
+
         let completed = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             let (Some(sender), Some(args)) = (sender, args) else {
                 return Ok(());
@@ -479,6 +502,7 @@ pub fn install_loading(webview: &Webview, app: AppHandle) {
 
         let mut token = Default::default();
         let _ = core.add_NavigationStarting(&starting, &mut token);
+        let _ = core.add_ContentLoading(&content, &mut token);
         let _ = core.add_NavigationCompleted(&completed, &mut token);
     });
 }
