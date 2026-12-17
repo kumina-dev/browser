@@ -303,7 +303,7 @@ function Extensions({ settings, update }: SectionProps) {
 
   if (adblockOptions) {
     return (
-      <AdblockOptions settings={settings} update={update} close={() => setAdblockOptions(false)} />
+      <AdblockOptions settings={settings} close={() => setAdblockOptions(false)} />
     );
   }
 
@@ -389,7 +389,7 @@ function Extensions({ settings, update }: SectionProps) {
 }
 
 /** Ad blocking's options view, opened from its row in Extensions. */
-function AdblockOptions({ settings, update, close }: SectionProps & { close: () => void }) {
+function AdblockOptions({ settings, close }: { settings: Settings; close: () => void }) {
   const [status, setStatus] = useState<FilterStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -461,7 +461,8 @@ function AdblockOptions({ settings, update, close }: SectionProps & { close: () 
                 <span class="site">{host}</span>
                 <button
                   class="option"
-                  onClick={() => update({ adblockOff: settings.adblockOff.filter((h) => h !== host) })}
+                  // Also reloads the site's open tabs.
+                  onClick={() => invoke("adblock_set_site", { host, off: false }).catch(console.error)}
                 >
                   Turn back on
                 </button>

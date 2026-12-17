@@ -1728,8 +1728,8 @@ fn adblock_page_info(app: AppHandle) -> Result<AdblockPageInfo, String> {
     })
 }
 
-/// Turns ad blocking off (or back on) for `host` and reloads the active tab if it's there,
-/// since a page only changes when it loads.
+/// Turns ad blocking off (or back on) for `host` and reloads the site's open pages: the change
+/// reaches their requests at once, but their scriptlets only when they load.
 #[tauri::command]
 fn adblock_set_site(app: AppHandle, host: String, off: bool) -> Result<(), String> {
     let mut settings = app.state::<SettingsStore>().get();
@@ -1738,9 +1738,12 @@ fn adblock_set_site(app: AppHandle, host: String, off: bool) -> Result<(), Strin
         settings.adblock_off.push(host.clone());
     }
     set_settings(app.clone(), settings)?;
-    let info = adblock_page_info(app.clone())?;
-    if info.host.as_deref() == Some(host.as_str()) {
-        reload(app)?;
+    for tab in snapshot(&app).tabs {
+        let on_site = tab.url.starts_with("http") && zoom::host(&tab.url).as_deref() == Some(&host);
+        // Tabs not loaded yet (restored, never shown) have no webview and load with the change.
+        if let Some(webview) = on_site.then(|| app.get_webview(&tab.id)).flatten() {
+            let _ = webview.eval("location.reload()");
+        }
     }
     Ok(())
 }
